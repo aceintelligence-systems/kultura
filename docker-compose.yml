@@ -125,6 +125,7 @@ services:
       context: .
       dockerfile: Dockerfile.ollama
     image: kultura-ollama:local
+    pull_policy: build
     container_name: kultura-ollama
     restart: unless-stopped
     ports:

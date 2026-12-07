@@ -160,7 +160,7 @@ export function SidebarRail({
         <div className="relative mb-1">
           <button
             onClick={openAuthModal}
-            title={user ? `${user.username} (${user.role}) - Click for Account` : "Sign In / Switch User"}
+            title={user ? `${user.username} (${user.role}) | Click for Account` : "Sign In / Switch User"}
             className="w-8 h-8 rounded-full flex items-center justify-center font-mono font-medium text-xs transition-colors border cursor-pointer"
             style={{
               backgroundColor: user ? (isAdmin ? "var(--accent-warm)" : "var(--bg-elevated)") : "var(--bg-surface)",

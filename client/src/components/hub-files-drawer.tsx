@@ -41,7 +41,7 @@ export function HubFilesDrawer({
   if (!selectedRepoId) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-end bg-black/60">
+    <div className="fixed inset-0 z-50 flex items-center justify-end bg-black/35">
       <div className="relative w-full max-w-2xl h-full bg-[var(--bg-surface)] border-l border-[var(--border-subtle)] flex flex-col">
         <div className="px-6 py-4 border-b border-[var(--border-subtle)] flex items-center justify-between flex-shrink-0 bg-[var(--bg-shell)]">
           <div className="flex items-center gap-3 min-w-0 pr-4">

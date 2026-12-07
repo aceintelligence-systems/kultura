@@ -125,7 +125,7 @@ export function MessageList({
                 <span className="w-1.5 h-1.5 rounded-full bg-[var(--accent-warm)]" />
                 <span>
                   Switched to <strong className="text-[var(--text-primary)]">{msg.provider || "local"}</strong> ·{" "}
-                  <strong className="text-[var(--text-primary)]">{msg.model}</strong> — context preserved
+                  <strong className="text-[var(--text-primary)]">{msg.model}</strong> | context preserved
                 </span>
               </div>
             </div>

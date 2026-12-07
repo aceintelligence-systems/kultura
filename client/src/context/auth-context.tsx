@@ -1,6 +1,6 @@
 "use client";
 
-import React, { createContext, useContext, useState, useEffect, useCallback } from "react";
+import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from "react";
 import type { User } from "@/types/auth";
 import { fetchMeApi, loginApi, logoutApi, setOnUnauthorized } from "@/lib/api";
 
@@ -21,8 +21,13 @@ const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
+  const userRef = useRef<User | null>(null);
   const [loading, setLoading] = useState(true);
   const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
+
+  useEffect(() => {
+    userRef.current = user;
+  }, [user]);
 
   const refreshUser = useCallback(async () => {
     try {
@@ -36,25 +41,28 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   useEffect(() => {
+    // Only open login modal automatically when an active authenticated session expires.
+    // Guest initial visits remain on the integrated public landing page until user clicks Open Console.
     setOnUnauthorized(() => {
+      const wasSignedIn = userRef.current !== null;
       setUser(null);
-      setIsAuthModalOpen(true);
+      if (wasSignedIn) {
+        setIsAuthModalOpen(true);
+      }
     });
     refreshUser();
   }, [refreshUser]);
 
-  const login = useCallback(
-    async (username_or_email: string, password: string) => {
-      const res = await loginApi(username_or_email, password);
-      setUser(res.user);
-      setIsAuthModalOpen(false);
-    },
-    []
-  );
+  const login = useCallback(async (username_or_email: string, password: string) => {
+    const res = await loginApi(username_or_email, password);
+    setUser(res.user);
+    setIsAuthModalOpen(false);
+  }, []);
 
   const logout = useCallback(async () => {
     await logoutApi();
     setUser(null);
+    setIsAuthModalOpen(false);
   }, []);
 
   const openAuthModal = useCallback(() => setIsAuthModalOpen(true), []);

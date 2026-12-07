@@ -7,30 +7,11 @@
 }
 
 :root {
-  color-scheme: dark;
-  --bg-canvas: #111110;
-  --bg-shell: #161514;
-  --bg-surface: #1C1B19;
-  --bg-elevated: #242220;
-  --bg-subtle: #242220;
-  --border-subtle: #2B2927;
-  --border-strong: #3D3A36;
-  --text-primary: #F2EFE9;
-  --text-secondary: #B5B0A6;
-  --text-muted: #7A766E;
-  --accent-primary: #F2EFE9;
-  --accent-primary-fg: #111110;
-  --accent-warm: #E06D44;
-  --background: var(--bg-canvas);
-  --foreground: var(--text-primary);
-}
-
-html.light {
   color-scheme: light;
-  --bg-canvas: #F9F8F6;
-  --bg-shell: #F2F0EC;
+  --bg-canvas: #FFFFFF;
+  --bg-shell: #F9F8F6;
   --bg-surface: #FFFFFF;
-  --bg-elevated: #F2F0EC;
+  --bg-elevated: #F4F3F0;
   --bg-subtle: #F2F0EC;
   --border-subtle: #E6E4DF;
   --border-strong: #D1CEC7;
@@ -38,7 +19,7 @@ html.light {
   --text-secondary: #4A4A4A;
   --text-muted: #6B6B6B;
   --accent-primary: #1C1C1C;
-  --accent-primary-fg: #F9F8F6;
+  --accent-primary-fg: #FFFFFF;
   --accent-warm: #C85A32;
   --background: var(--bg-canvas);
   --foreground: var(--text-primary);
@@ -53,7 +34,6 @@ body {
   line-height: 1.6;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
-  transition: background-color 0.2s ease, color 0.2s ease;
 }
 
 * {
@@ -92,10 +72,50 @@ pre {
   font-variant-numeric: tabular-nums;
 }
 
-::-webkit-scrollbar { width: 5px; height: 5px; }
-::-webkit-scrollbar-track { background: transparent; }
-::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 4px; }
-::-webkit-scrollbar-thumb:hover { background: var(--text-muted); }
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
 
-textarea::placeholder,
-input::placeholder { color: var(--text-muted); }
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 3px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--text-muted);
+}
+
+.tabular-mono {
+  font-family: var(--font-geist-mono), ui-monospace, SFMono-Regular, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+@keyframes kultura-marquee {
+  0% {
+    transform: translateX(0);
+  }
+  100% {
+    transform: translateX(-50%);
+  }
+}
+
+.animate-kultura-marquee {
+  display: flex;
+  width: max-content;
+  animation: kultura-marquee 32s linear infinite;
+}
+
+.animate-kultura-marquee:hover {
+  animation-play-state: paused;
+}
+
+.marquee-fade-mask {
+  mask-image: linear-gradient(to right, transparent 0%, black 8%, black 92%, transparent 100%);
+  -webkit-mask-image: linear-gradient(to right, transparent 0%, black 8%, black 92%, transparent 100%);
+}
+

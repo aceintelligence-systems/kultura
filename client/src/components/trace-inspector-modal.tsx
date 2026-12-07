@@ -11,7 +11,7 @@ export function TraceInspectorModal({ trace, onClose }: TraceInspectorModalProps
   if (!trace) return null;
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
+    <div className="fixed inset-0 z-50 bg-black/35 flex items-center justify-center p-4">
       <div className="w-full max-w-2xl rounded-xl border p-6 space-y-4 max-h-[90vh] overflow-y-auto bg-[var(--bg-surface)] border-[var(--border-subtle)] text-[var(--text-primary)]">
         <div className="flex items-center justify-between border-b border-[var(--border-subtle)] pb-3">
           <div>

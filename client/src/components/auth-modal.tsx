@@ -45,7 +45,7 @@ export function AuthModal({ isMandatory = false }: AuthModalProps) {
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/35">
       <div
         className="relative w-full max-w-md rounded-xl p-6 border transition-colors"
         style={{

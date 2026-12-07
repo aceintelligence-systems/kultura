@@ -22,7 +22,7 @@ export function ResetPasswordModal({
   if (!user) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/35">
       <div className="relative w-full max-w-sm rounded-xl p-6 bg-[var(--bg-surface)] border border-[var(--border-subtle)]">
         <button
           onClick={onClose}

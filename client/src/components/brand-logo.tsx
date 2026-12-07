@@ -1,6 +1,6 @@
 /**
- * Kultura K — pixel mosaic mark.
- * Styled in the Swiss-minimalist Warm Alabaster, Stone, and Terracotta palette.
+ * Kultura K | pixel mosaic mark.
+ * High-contrast Warm Charcoal and Terracotta palette for pure white theme.
  */
 
 function KGlyph({ size }: { size: number }) {
@@ -14,30 +14,30 @@ function KGlyph({ size }: { size: number }) {
       xmlns="http://www.w3.org/2000/svg"
     >
       {/* Left vertical bar */}
-      <rect x="0" y="0" width="2" height="2" fill="#F2EFE9" />
-      <rect x="0" y="2" width="2" height="2" fill="#B5B0A6" />
-      <rect x="0" y="4" width="2" height="2" fill="#E06D44" />
-      <rect x="0" y="6" width="2" height="2" fill="#C85A32" />
-      <rect x="0" y="8" width="2" height="2" fill="#7A766E" />
+      <rect x="0" y="0" width="2" height="2" fill="#1C1C1C" />
+      <rect x="0" y="2" width="2" height="2" fill="#4A4A4A" />
+      <rect x="0" y="4" width="2" height="2" fill="#C85A32" />
+      <rect x="0" y="6" width="2" height="2" fill="#9E4627" />
+      <rect x="0" y="8" width="2" height="2" fill="#1C1C1C" />
 
       {/* Upper arm */}
-      <rect x="2" y="2" width="2" height="2" fill="#B5B0A6" />
-      <rect x="4" y="1" width="2" height="2" fill="#D1CEC7" />
-      <rect x="6" y="0" width="3" height="2" fill="#F2EFE9" />
+      <rect x="2" y="2" width="2" height="2" fill="#4A4A4A" />
+      <rect x="4" y="1" width="2" height="2" fill="#6B6B6B" />
+      <rect x="6" y="0" width="3" height="2" fill="#1C1C1C" />
 
       {/* Waist connector */}
-      <rect x="2" y="4" width="2" height="2" fill="#E06D44" />
+      <rect x="2" y="4" width="2" height="2" fill="#C85A32" />
 
       {/* Lower arm */}
-      <rect x="2" y="6" width="2" height="2" fill="#C85A32" />
-      <rect x="4" y="7" width="2" height="2" fill="#9E4627" />
-      <rect x="6" y="8" width="3" height="2" fill="#7A766E" />
+      <rect x="2" y="6" width="2" height="2" fill="#9E4627" />
+      <rect x="4" y="7" width="2" height="2" fill="#4A4A4A" />
+      <rect x="6" y="8" width="3" height="2" fill="#1C1C1C" />
     </svg>
   );
 }
 
 /**
- * Mistral "M" — official mark, reproduced on a 7×5 pixel grid.
+ * Mistral "M" — official mark, reproduced on a 7x5 pixel grid.
  */
 const M_ROWS: { y: number; color: string; cols: number[] }[] = [
   { y: 0, color: "#FFAF01", cols: [1, 5] },

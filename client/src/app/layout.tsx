@@ -22,7 +22,7 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "Kultura — AI Chat & Observability",
+  title: "Kultura | AI Chat & Observability",
   description: "Kultura High-Performance Local AI Gateway & Observability",
 };
 
@@ -30,9 +30,9 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
   return (
     <html
       lang="en"
-      className={`${newsreader.variable} ${inter.variable} ${geistMono.variable} h-full`}
+      className={`${newsreader.variable} ${inter.variable} ${geistMono.variable} light h-full`}
     >
-      <body className="h-full antialiased selection:bg-[var(--accent-warm)]/20 selection:text-[var(--text-primary)]">
+      <body className="h-full antialiased selection:bg-[var(--accent-warm)]/15 selection:text-[var(--text-primary)]">
         <ThemeProvider>{children}</ThemeProvider>
       </body>
     </html>

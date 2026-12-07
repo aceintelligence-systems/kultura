@@ -67,7 +67,7 @@ export function ModelLoadStatus({
         disabled={!selectedModel || isProviderOffline}
         title={
           isProviderOffline
-            ? "Provider is offline — start the provider application or container first"
+            ? "Provider is offline | start the provider application or container first"
             : !selectedModel
             ? "Select a model first"
             : "Load model into GPU VRAM (Auto-evicts previous models)"

@@ -2,7 +2,6 @@
 
 import { useState } from "react";
 import type { User } from "@/types/auth";
-import { useTheme } from "@/context/theme-context";
 import { useUserSettings } from "@/hooks/use-user-settings";
 import { SettingsProfileTab } from "./settings-profile-tab";
 import { SettingsKeysTab } from "./settings-keys-tab";
@@ -15,8 +14,6 @@ interface UserSettingsViewProps {
 }
 
 export function UserSettingsView({ currentUser, onUserUpdated, onBackToChat }: UserSettingsViewProps) {
-  const { theme, toggleTheme } = useTheme();
-  const isLight = theme === "light";
   const [activeTab, setActiveTab] = useState<"profile" | "api_keys" | "coding_agents" | "usage">("profile");
   const [selectedAgentId, setSelectedAgentId] = useState<string>("cursor");
 
@@ -46,12 +43,9 @@ export function UserSettingsView({ currentUser, onUserUpdated, onBackToChat }: U
           </div>
         </div>
 
-        <button
-          onClick={toggleTheme}
-          className="px-3.5 py-1.5 text-xs rounded-full border border-[var(--border-strong)] bg-[var(--bg-surface)] hover:bg-[var(--bg-elevated)] text-[var(--text-primary)] flex items-center gap-2 transition cursor-pointer"
-        >
-          <span>{isLight ? "Light Mode (Alabaster)" : "Dark Mode (Obsidian)"}</span>
-        </button>
+        <span className="px-3.5 py-1.5 text-xs rounded-full border border-[var(--border-subtle)] bg-[var(--bg-shell)] text-[var(--text-muted)] font-mono">
+          White Theme
+        </span>
       </header>
 
       <div className="max-w-5xl mx-auto w-full p-6 space-y-6">

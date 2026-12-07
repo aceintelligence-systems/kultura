@@ -5,11 +5,12 @@ import { AuthModal } from "@/components/auth-modal";
 import { AuthProvider, useAuth } from "@/context/auth-context";
 import { AuthorizationProvider } from "@/context/authorization-context";
 import { WorkspaceShell, type WorkspaceView } from "@/components/workspace-shell";
+import { LandingPage } from "@/components/landing/landing-page";
 import { useWorkspaceSessions } from "@/hooks/use-workspace-sessions";
 import type { ChatSession } from "@/types/chat";
 
 function HomeContent() {
-  const { user, loading, refreshUser } = useAuth();
+  const { user, loading, refreshUser, openAuthModal } = useAuth();
   const [activeView, setActiveView] = useState<WorkspaceView>("chat");
   const [hubPreselectedProvider, setHubPreselectedProvider] = useState("ollama");
 
@@ -32,27 +33,17 @@ function HomeContent() {
 
   if (loading) {
     return (
-      <div className="flex h-screen w-screen items-center justify-center bg-[var(--bg-canvas)] text-[var(--text-muted)]">
+      <div className="flex h-screen w-screen items-center justify-center bg-white text-[var(--text-muted)]">
         <div className="flex flex-col items-center gap-3">
           <div className="w-7 h-7 border-2 border-[var(--accent-warm)] border-t-transparent rounded-full animate-spin" />
-          <span className="editorial-eyebrow">Authenticating Kultura…</span>
+          <span className="editorial-eyebrow">Loading Kultura...</span>
         </div>
       </div>
     );
   }
 
   if (!user) {
-    return (
-      <div className="flex h-screen w-screen items-center justify-center bg-[var(--bg-canvas)] p-6 text-center">
-        <div className="max-w-md space-y-2">
-          <p className="editorial-eyebrow">Self-Hosted AI Infrastructure</p>
-          <h2 className="editorial-display text-3xl">Private Inference Platform</h2>
-          <p className="text-sm text-[var(--text-secondary)]">
-            Please sign in to access Chat, Model Hub, and local inference engines.
-          </p>
-        </div>
-      </div>
-    );
+    return <LandingPage onOpenConsole={openAuthModal} consoleLabel="Open Console" />;
   }
 
   return (
@@ -97,7 +88,7 @@ export default function Home() {
     <AuthProvider>
       <AuthorizationProvider>
         <HomeContent />
-        <AuthModal isMandatory={true} />
+        <AuthModal isMandatory={false} />
       </AuthorizationProvider>
     </AuthProvider>
   );

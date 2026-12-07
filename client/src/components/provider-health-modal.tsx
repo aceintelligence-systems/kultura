@@ -31,7 +31,7 @@ export function ProviderHealthModal({
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/35 p-4">
       <div className="relative w-full max-w-lg rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] p-6 text-[var(--text-primary)] flex flex-col gap-5">
         <div className="flex items-center justify-between border-b border-[var(--border-subtle)] pb-3.5">
           <div className="flex items-center gap-3">
