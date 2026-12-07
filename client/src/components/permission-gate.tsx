@@ -34,11 +34,19 @@ export function AccessDeniedView({
       aria-live="polite"
       className="flex flex-col items-center justify-center min-h-[400px] p-8 text-center"
     >
-      <div className="w-14 h-14 rounded-2xl bg-rose-500/10 border border-rose-500/20 flex items-center justify-center text-rose-500 mb-4 shadow-lg shadow-rose-500/5">
-        <ShieldAlert className="w-7 h-7" aria-hidden="true" />
+      <div
+        className="w-12 h-12 rounded-xl border flex items-center justify-center mb-4"
+        style={{
+          backgroundColor: "var(--bg-surface)",
+          borderColor: "var(--border-subtle)",
+          color: "var(--accent-warm)",
+        }}
+      >
+        <ShieldAlert className="w-6 h-6" aria-hidden="true" />
       </div>
-      <h3 className="text-xl font-semibold tracking-tight text-foreground mb-2">{title}</h3>
-      <p className="text-sm text-muted-foreground max-w-md">{message}</p>
+      <span className="editorial-eyebrow mb-2">Restricted Resource</span>
+      <h3 className="editorial-display text-2xl mb-2">{title}</h3>
+      <p className="editorial-lead text-[0.9375rem] max-w-md">{message}</p>
     </div>
   );
 }

@@ -29,24 +29,23 @@ function getTimeBasedGreeting(): GreetingData {
 
   if (hour >= 5 && hour < 12) {
     return {
-      title: "Good morning, champ.",
+      title: "Good morning.",
       subtitle: "What are we building together today?",
     };
   } else if (hour >= 12 && hour < 17) {
     return {
-      title: "Welcome, champ.",
-      subtitle: "How can I help you move your ideas forward this afternoon?",
+      title: "Welcome back.",
+      subtitle: "How can I help move your work forward this afternoon?",
     };
   } else if (hour >= 17 && hour < 22) {
     return {
-      title: "Good evening, champ.",
-      subtitle: "Winding down, or just getting into the groove?",
+      title: "Good evening.",
+      subtitle: "Winding down, or getting into deep focus?",
     };
   } else {
-    // 22:00 to 04:59 (Late night / night owl)
     return {
-      title: "Good night owl.",
-      subtitle: "Late-night inspiration strikes. What's on your mind?",
+      title: "Late-night session.",
+      subtitle: "Private local inference is ready whenever inspiration strikes.",
     };
   }
 }
@@ -65,7 +64,7 @@ export function WelcomeScreen({
   onUpdateSettings,
 }: WelcomeScreenProps) {
   const [greeting, setGreeting] = useState<GreetingData>({
-    title: "Welcome, champ.",
+    title: "Welcome back.",
     subtitle: "What would you like to build today?",
   });
 
@@ -76,16 +75,16 @@ export function WelcomeScreen({
   return (
     <div className="flex-1 flex flex-col items-center justify-center px-6">
       <div className="w-full max-w-2xl flex flex-col items-start gap-6">
-        <PixelMBare width={44} />
-        <div className="flex flex-col gap-1.5">
+        <PixelMBare width={40} />
+        <div className="flex flex-col gap-2">
+          <span className="editorial-eyebrow">Kultura Workspace · Local Inference</span>
           <h1
-            className="text-4xl leading-snug"
-            style={{ fontFamily: "var(--font-serif)", color: "#F0F0F0", fontWeight: 400 }}
+            className="editorial-display text-4xl sm:text-5xl"
             suppressHydrationWarning
           >
             {greeting.title}
           </h1>
-          <p className="text-sm text-zinc-400 font-sans" suppressHydrationWarning>
+          <p className="editorial-lead text-[1.0625rem]" suppressHydrationWarning>
             {greeting.subtitle}
           </p>
         </div>

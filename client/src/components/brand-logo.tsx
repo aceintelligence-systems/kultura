@@ -1,22 +1,9 @@
 /**
  * Kultura K — pixel mosaic mark.
- * Faithfully reproduced from the official Kultura.png reference.
- *
- * Structure (on a 10×10 grid, each unit = 1):
- *   Left bar  : x=0..2, y=0..10  (full height)
- *   Upper arm : stair-steps right-upward  (3 blocks)
- *   Lower arm : stair-steps right-downward (3 blocks)
- *
- * Color palette (top → bottom, light pink → deep crimson):
- *   row 0-1  #F4A7B9  light pink
- *   row 2-3  #E8697A  salmon-pink
- *   row 4-5  #E91E8C  hot pink  (waist / widest)
- *   row 6-7  #C2185B  magenta
- *   row 8-9  #8B0A3D  deep crimson
+ * Styled in the Swiss-minimalist Warm Alabaster, Stone, and Terracotta palette.
  */
 
 function KGlyph({ size }: { size: number }) {
-  // viewBox 10 wide × 10 tall
   const v = 10;
   return (
     <svg
@@ -26,38 +13,31 @@ function KGlyph({ size }: { size: number }) {
       fill="none"
       xmlns="http://www.w3.org/2000/svg"
     >
-      {/* ── Left vertical bar (full height, 5 color bands) ── */}
-      <rect x="0" y="0" width="2" height="2" fill="#F4A7B9" />
-      <rect x="0" y="2" width="2" height="2" fill="#E8697A" />
-      <rect x="0" y="4" width="2" height="2" fill="#E91E8C" />
-      <rect x="0" y="6" width="2" height="2" fill="#C2185B" />
-      <rect x="0" y="8" width="2" height="2" fill="#8B0A3D" />
+      {/* Left vertical bar */}
+      <rect x="0" y="0" width="2" height="2" fill="#F2EFE9" />
+      <rect x="0" y="2" width="2" height="2" fill="#B5B0A6" />
+      <rect x="0" y="4" width="2" height="2" fill="#E06D44" />
+      <rect x="0" y="6" width="2" height="2" fill="#C85A32" />
+      <rect x="0" y="8" width="2" height="2" fill="#7A766E" />
 
-      {/* ── Upper arm — stair-steps up-right ── */}
-      {/* Step 1 (attaches to bar, upper-mid) */}
-      <rect x="2" y="2" width="2" height="2" fill="#E8697A" />
-      {/* Step 2 */}
-      <rect x="4" y="1" width="2" height="2" fill="#E8697A" />
-      {/* Step 3 — top-right block */}
-      <rect x="6" y="0" width="3" height="2" fill="#F4A7B9" />
+      {/* Upper arm */}
+      <rect x="2" y="2" width="2" height="2" fill="#B5B0A6" />
+      <rect x="4" y="1" width="2" height="2" fill="#D1CEC7" />
+      <rect x="6" y="0" width="3" height="2" fill="#F2EFE9" />
 
-      {/* ── Waist connector ── */}
-      <rect x="2" y="4" width="2" height="2" fill="#E91E8C" />
+      {/* Waist connector */}
+      <rect x="2" y="4" width="2" height="2" fill="#E06D44" />
 
-      {/* ── Lower arm — stair-steps down-right ── */}
-      {/* Step 1 (attaches to bar, lower-mid) */}
-      <rect x="2" y="6" width="2" height="2" fill="#C2185B" />
-      {/* Step 2 */}
-      <rect x="4" y="7" width="2" height="2" fill="#C2185B" />
-      {/* Step 3 — bottom-right block */}
-      <rect x="6" y="8" width="3" height="2" fill="#8B0A3D" />
+      {/* Lower arm */}
+      <rect x="2" y="6" width="2" height="2" fill="#C85A32" />
+      <rect x="4" y="7" width="2" height="2" fill="#9E4627" />
+      <rect x="6" y="8" width="3" height="2" fill="#7A766E" />
     </svg>
   );
 }
 
 /**
  * Mistral "M" — official mark, reproduced on a 7×5 pixel grid.
- * Colour bands (top → bottom): yellow, orange, orange-red, red, crimson.
  */
 const M_ROWS: { y: number; color: string; cols: number[] }[] = [
   { y: 0, color: "#FFAF01", cols: [1, 5] },
@@ -85,7 +65,7 @@ function MGlyph({ size }: { size: number }) {
   );
 }
 
-/** Sidebar rail logo — no background */
+/** Sidebar rail logo */
 export function PixelMLogoBox({ size = 34 }: { size?: number }) {
   return <KGlyph size={size} />;
 }
@@ -100,18 +80,16 @@ export function MistralInline({ size = 16 }: { size?: number }) {
   return <MGlyph size={size} />;
 }
 
-/** Full wordmark: K mark + "Kultura" — for future use */
+/** Full wordmark: K mark + "Kultura" */
 export function KulturaWordmark({ height = 28 }: { height?: number }) {
   return (
     <div className="flex items-center gap-2.5">
       <KGlyph size={height} />
       <span
+        className="editorial-display"
         style={{
-          fontSize: height * 0.75,
-          fontWeight: 700,
-          letterSpacing: "-0.02em",
-          color: "#F0F0F0",
-          fontFamily: "var(--font-geist-sans)",
+          fontSize: height * 0.8,
+          color: "var(--text-primary)",
         }}
       >
         Kultura
