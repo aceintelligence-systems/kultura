@@ -14,50 +14,27 @@ import {
   RefreshCw,
 } from "lucide-react";
 
-interface RagDocument {
-  id: string;
-  filename: string;
-  content_type: string;
-  char_count: number;
-  chunk_count: number;
-  parser_used: string;
-  created_at: string | null;
-}
-
-interface RagMatch {
-  chunk_id: string;
-  document_id: string;
-  filename: string;
-  chunk_index: number;
-  content: string;
-  score: number;
-  embedding_model: string;
-}
-
-interface McpTool {
-  name: string;
-  description?: string;
-}
+import {
+  fetchRagDocumentsApi,
+  uploadRagDocumentApi,
+  deleteRagDocumentApi,
+  queryRagApi,
+  fetchRagStatusApi,
+  fetchAudioStatusApi,
+  fetchMcpStatusApi,
+  fetchMcpToolsApi,
+  type RagDocument,
+  type RagMatch,
+  type McpTool,
+  type RagSidecarStatus,
+  type AudioSidecarStatus,
+  type McpSidecarStatus,
+} from "@/lib/api";
 
 interface CapabilityStatus {
-  rag?: {
-    embeddings?: { available: boolean; fallback_active: boolean };
-    parser?: { available: boolean; native_text_supported: boolean };
-  };
-  audio?: {
-    stt?: { available: boolean };
-    tts?: { available: boolean; default_voice?: string };
-  };
-  mcp?: {
-    available: boolean;
-    offline_mode?: boolean;
-  };
-}
-
-function getCsrfToken(): string | null {
-  if (typeof document === "undefined") return null;
-  const match = document.cookie.match(/(?:^|;\s*)kultura_csrf=([^;]+)/);
-  return match ? decodeURIComponent(match[1]) : null;
+  rag?: RagSidecarStatus;
+  audio?: AudioSidecarStatus;
+  mcp?: McpSidecarStatus;
 }
 
 export function KnowledgeView() {
@@ -76,28 +53,21 @@ export function KnowledgeView() {
     setLoading(true);
     setError(null);
     try {
-      const [docsRes, ragStRes, audioStRes, mcpStRes, mcpToolsRes] = await Promise.all([
-        fetch("/api/rag/documents", { credentials: "include" }),
-        fetch("/api/rag/status", { credentials: "include" }),
-        fetch("/api/audio/status", { credentials: "include" }),
-        fetch("/api/mcp/status", { credentials: "include" }),
-        fetch("/api/mcp/tools", { credentials: "include" }),
+      const [docsRes, ragSt, audioSt, mcpSt, tools] = await Promise.all([
+        fetchRagDocumentsApi(),
+        fetchRagStatusApi(),
+        fetchAudioStatusApi(),
+        fetchMcpStatusApi(),
+        fetchMcpToolsApi(),
       ]);
 
-      if (docsRes.ok) {
-        const d = await docsRes.json();
-        setDocs(d.documents || []);
-      }
-      const nextStatus: CapabilityStatus = {};
-      if (ragStRes.ok) nextStatus.rag = await ragStRes.json();
-      if (audioStRes.ok) nextStatus.audio = await audioStRes.json();
-      if (mcpStRes.ok) nextStatus.mcp = await mcpStRes.json();
-      setStatus(nextStatus);
-
-      if (mcpToolsRes.ok) {
-        const t = await mcpToolsRes.json();
-        setMcpTools(t.tools || []);
-      }
+      setDocs(docsRes);
+      setStatus({
+        rag: ragSt,
+        audio: audioSt,
+        mcp: mcpSt,
+      });
+      setMcpTools(tools);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Failed to load capabilities");
     } finally {
@@ -113,22 +83,7 @@ export function KnowledgeView() {
     setUploading(true);
     setError(null);
     try {
-      const formData = new FormData();
-      formData.append("file", file);
-      const headers: Record<string, string> = {};
-      const csrf = getCsrfToken();
-      if (csrf) headers["X-CSRF-Token"] = csrf;
-
-      const res = await fetch("/api/rag/documents", {
-        method: "POST",
-        credentials: "include",
-        headers,
-        body: formData,
-      });
-      if (!res.ok) {
-        const err = await res.json().catch(() => ({}));
-        throw new Error(err.detail || `Upload failed (${res.status})`);
-      }
+      await uploadRagDocumentApi(file);
       await loadAll();
     } catch (e) {
       setError(e instanceof Error ? e.message : "Upload failed");
@@ -140,19 +95,7 @@ export function KnowledgeView() {
   const handleDelete = async (docId: string) => {
     setError(null);
     try {
-      const headers: Record<string, string> = {};
-      const csrf = getCsrfToken();
-      if (csrf) headers["X-CSRF-Token"] = csrf;
-
-      const res = await fetch(`/api/rag/documents/${docId}`, {
-        method: "DELETE",
-        credentials: "include",
-        headers,
-      });
-      if (!res.ok) {
-        const err = await res.json().catch(() => ({}));
-        throw new Error(err.detail || "Delete failed");
-      }
+      await deleteRagDocumentApi(docId);
       setDocs((prev) => prev.filter((d) => d.id !== docId));
     } catch (e) {
       setError(e instanceof Error ? e.message : "Delete failed");
@@ -165,22 +108,8 @@ export function KnowledgeView() {
     setQuerying(true);
     setError(null);
     try {
-      const headers: Record<string, string> = { "Content-Type": "application/json" };
-      const csrf = getCsrfToken();
-      if (csrf) headers["X-CSRF-Token"] = csrf;
-
-      const res = await fetch("/api/rag/query", {
-        method: "POST",
-        credentials: "include",
-        headers,
-        body: JSON.stringify({ query: queryText.trim(), top_k: 4 }),
-      });
-      if (!res.ok) {
-        const err = await res.json().catch(() => ({}));
-        throw new Error(err.detail || "Query failed");
-      }
-      const data = await res.json();
-      setMatches(data.matches || []);
+      const results = await queryRagApi(queryText.trim(), 4);
+      setMatches(results);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Query failed");
     } finally {

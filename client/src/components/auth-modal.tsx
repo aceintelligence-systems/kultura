@@ -165,7 +165,7 @@ export function AuthModal({ isMandatory = false }: AuthModalProps) {
                     type="text"
                     value={identifier}
                     onChange={(e) => setIdentifier(e.target.value)}
-                    placeholder="omchoksi99@gmail.com or username"
+                    placeholder="username or email@example.com"
                     className="w-full bg-[#121214] border border-[#27272A] focus:border-pink-500 rounded-xl pl-9 pr-3 py-2 text-xs text-white placeholder-gray-600 outline-none transition"
                     required
                   />

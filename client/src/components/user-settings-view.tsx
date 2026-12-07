@@ -38,6 +38,7 @@ export function UserSettingsView({
   // API Keys State
   const [apiKeys, setApiKeys] = useState<ApiKey[]>([]);
   const [newKeyName, setNewKeyName] = useState("");
+  const [newKeyBudget, setNewKeyBudget] = useState("");
   const [createdRawKey, setCreatedRawKey] = useState<string | null>(null);
   const [creatingKey, setCreatingKey] = useState(false);
   const [copiedKey, setCopiedKey] = useState(false);
@@ -101,8 +102,9 @@ export function UserSettingsView({
       if (onUserUpdated) onUserUpdated(updated);
       setProfileSuccessMsg("Profile updated successfully!");
       setTimeout(() => setProfileSuccessMsg(""), 3500);
-    } catch (err: any) {
-      alert(`Error updating profile: ${err.message}`);
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : "Unknown error";
+      alert(`Error updating profile: ${message}`);
     } finally {
       setSavingProfile(false);
     }
@@ -113,22 +115,17 @@ export function UserSettingsView({
     if (!newKeyName.trim()) return;
     setCreatingKey(true);
     try {
-      const res: any = await createApiKeyApi(newKeyName.trim());
-      const rawKey = res.raw_key || res.api_key?.raw_key;
-      const keyObj: ApiKey = {
-        id: res.id || res.api_key?.id,
-        name: res.name || res.key_name || res.api_key?.name || newKeyName.trim(),
-        key_prefix: res.key_prefix || res.api_key?.key_prefix || "kult_live_",
-        created_at: res.created_at || new Date().toISOString(),
-        last_used_at: null,
-        is_active: true,
-      };
-      setCreatedRawKey(rawKey);
+      const parsedBudget = parseFloat(newKeyBudget);
+      const budget = !Number.isNaN(parsedBudget) && parsedBudget > 0 ? parsedBudget : null;
+      const res = await createApiKeyApi(newKeyName.trim(), budget);
+      setCreatedRawKey(res.raw_key);
       setNewKeyName("");
-      setApiKeys((prev) => [keyObj, ...prev]);
+      setNewKeyBudget("");
+      setApiKeys((prev) => [res.api_key, ...prev]);
       loadUsage();
-    } catch (err: any) {
-      alert(`Failed to create API key: ${err.message}`);
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : "Unknown error";
+      alert(`Failed to create API key: ${message}`);
     } finally {
       setCreatingKey(false);
     }
@@ -140,8 +137,9 @@ export function UserSettingsView({
       await revokeApiKeyApi(keyId);
       setApiKeys((prev) => prev.filter((k) => k.id !== keyId));
       loadUsage();
-    } catch (err: any) {
-      alert(`Failed to revoke key: ${err.message}`);
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : "Unknown error";
+      alert(`Failed to revoke key: ${message}`);
     }
   };
 
@@ -387,14 +385,26 @@ export function UserSettingsView({
                 </div>
               )}
 
-              <form onSubmit={handleCreateApiKey} className="flex items-center gap-3 max-w-md">
+              <form onSubmit={handleCreateApiKey} className="flex flex-wrap items-center gap-3 max-w-xl">
                 <input
                   type="text"
                   value={newKeyName}
                   onChange={(e) => setNewKeyName(e.target.value)}
                   placeholder="Key name (e.g. Cursor MacBook, Claude Code CLI)"
                   required
-                  className={`flex-1 text-xs px-3 py-2 rounded-lg border focus:outline-none ${
+                  className={`flex-1 min-w-[220px] text-xs px-3 py-2 rounded-lg border focus:outline-none ${
+                    isLight ? "bg-zinc-50 border-zinc-300 text-zinc-900" : "bg-zinc-900 border-zinc-800 text-zinc-100"
+                  }`}
+                />
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  value={newKeyBudget}
+                  onChange={(e) => setNewKeyBudget(e.target.value)}
+                  placeholder="Monthly cap USD (optional)"
+                  aria-label="Monthly budget limit in USD"
+                  className={`w-44 text-xs px-3 py-2 rounded-lg border focus:outline-none ${
                     isLight ? "bg-zinc-50 border-zinc-300 text-zinc-900" : "bg-zinc-900 border-zinc-800 text-zinc-100"
                   }`}
                 />
@@ -415,27 +425,45 @@ export function UserSettingsView({
                 {apiKeys.length === 0 ? (
                   <p className="text-xs text-zinc-500 py-4">No API keys created yet. Generate one above to use with coding tools.</p>
                 ) : (
-                  apiKeys.map((key) => (
-                    <div key={key.id} className="py-3 flex items-center justify-between text-xs">
-                      <div>
-                        <div className="font-medium flex items-center gap-2">
-                          <span>{key.name}</span>
-                          <span className="font-mono text-[11px] text-zinc-500 bg-zinc-800/60 px-2 py-0.5 rounded">
-                            {key.key_prefix}...
-                          </span>
+                  apiKeys.map((key) => {
+                    const spend = key.current_month_spend_usd ?? 0;
+                    const budget = key.monthly_budget_usd;
+                    const overBudget = budget !== null && budget !== undefined && budget > 0 && spend >= budget;
+                    return (
+                      <div key={key.id} className="py-3 flex items-center justify-between gap-4 text-xs">
+                        <div>
+                          <div className="font-medium flex flex-wrap items-center gap-2">
+                            <span>{key.name}</span>
+                            <span className="font-mono text-[11px] text-zinc-500 bg-zinc-800/60 px-2 py-0.5 rounded">
+                              {key.key_prefix}...
+                            </span>
+                            {budget !== null && budget !== undefined && budget > 0 && (
+                              <span
+                                className={`font-mono text-[10px] px-2 py-0.5 rounded border ${
+                                  overBudget
+                                    ? "bg-red-500/10 text-red-400 border-red-500/30"
+                                    : "bg-emerald-500/10 text-emerald-400 border-emerald-500/30"
+                                }`}
+                              >
+                                ${spend.toFixed(4)} / ${budget.toFixed(2)} mo
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[11px] text-zinc-500 mt-0.5">
+                            Created {new Date(key.created_at).toLocaleDateString()} • Last used:{" "}
+                            {key.last_used_at ? new Date(key.last_used_at).toLocaleDateString() : "Never"}
+                            {(!budget || budget <= 0) && spend > 0 ? ` • Month spend: $${spend.toFixed(4)}` : ""}
+                          </div>
                         </div>
-                        <div className="text-[11px] text-zinc-500 mt-0.5">
-                          Created {new Date(key.created_at).toLocaleDateString()} • Last used: {key.last_used_at ? new Date(key.last_used_at).toLocaleDateString() : "Never"}
-                        </div>
+                        <button
+                          onClick={() => handleRevokeApiKey(key.id)}
+                          className="px-2.5 py-1 text-xs text-red-400 hover:bg-red-500/10 border border-red-500/20 rounded-md transition"
+                        >
+                          Revoke
+                        </button>
                       </div>
-                      <button
-                        onClick={() => handleRevokeApiKey(key.id)}
-                        className="px-2.5 py-1 text-xs text-red-400 hover:bg-red-500/10 border border-red-500/20 rounded-md transition"
-                      >
-                        Revoke
-                      </button>
-                    </div>
-                  ))
+                    );
+                  })
                 )}
               </div>
             </div>

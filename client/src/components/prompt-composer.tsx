@@ -4,6 +4,7 @@ import { useRef, useState, useEffect } from "react";
 import { Brain, Zap, Square, Globe, Mic, Loader2 } from "lucide-react";
 import type { FileAttachment, ChatInferenceSettings } from "@/types/chat";
 import { ChatSettingsPopover } from "./chat-settings-popover";
+import { transcribeAudioApi } from "@/lib/api";
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -102,22 +103,10 @@ export function PromptComposer({
         if (blob.size === 0) return;
         setTranscribing(true);
         try {
-          const form = new FormData();
-          form.append("file", blob, "voice.webm");
-          const csrfMatch = document.cookie.match(/(?:^|;\s*)kultura_csrf=([^;]+)/);
-          const headers: Record<string, string> = {};
-          if (csrfMatch) headers["X-CSRF-Token"] = decodeURIComponent(csrfMatch[1]);
-          const res = await fetch("/api/audio/transcribe", {
-            method: "POST",
-            credentials: "include",
-            headers,
-            body: form,
-          });
-          if (res.ok) {
-            const data = await res.json();
-            if (data.text) {
-              setText((prev) => (prev ? `${prev} ${data.text}` : data.text));
-            }
+          const data = await transcribeAudioApi(blob, "voice.webm");
+          const transcribed = data.text;
+          if (transcribed) {
+            setText((prev) => (prev ? `${prev} ${transcribed}` : transcribed));
           }
         } catch {
           // Whisper sidecar unavailable

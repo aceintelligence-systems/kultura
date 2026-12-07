@@ -124,12 +124,30 @@ class DockerManager:
         return settings.MODELS_DIR
 
     def _get_network(self) -> Optional[str]:
+        import os
         if self.client:
-            try:
-                self.client.networks.get("ai_inference_kultura-net")
-                return "ai_inference_kultura-net"
-            except Exception:
-                pass
+            # Inspect own container NetworkSettings using CONTAINERS=1 (works even when NETWORKS=0 on socket proxy)
+            for c_id in ["kultura-gateway", "kultura", os.getenv("HOSTNAME", "")]:
+                if not c_id:
+                    continue
+                try:
+                    c = self.client.containers.get(c_id)
+                    nets = list((c.attrs.get("NetworkSettings", {}).get("Networks") or {}).keys())
+                    preferred = next((n for n in nets if "kultura-net" in n), None)
+                    if preferred:
+                        return preferred
+                    non_default = next((n for n in nets if n not in ("bridge", "host", "none")), None)
+                    if non_default:
+                        return non_default
+                except Exception:
+                    pass
+
+            for net_name in ("ai_inference_kultura-net", "kultura_kultura-net", "kultura-net"):
+                try:
+                    self.client.networks.get(net_name)
+                    return net_name
+                except Exception:
+                    pass
         return "bridge"
 
     async def restart_llamacpp_with_model(self, model_file: str, mmproj_file: Optional[str] = None):

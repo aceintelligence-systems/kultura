@@ -1,123 +1,65 @@
 "use client";
 
 import React, { useState, useEffect, useCallback } from "react";
-import { Zap, DollarSign, Cpu, ArrowLeft, RefreshCw, Filter, ShieldCheck, Clock } from "lucide-react";
-
-interface LedgerItem {
-  id: string;
-  request_id: string;
-  user_id: string;
-  api_key_id?: string;
-  provider: string;
-  model: string;
-  prompt_tokens: number;
-  completion_tokens: number;
-  total_tokens: number;
-  duration_ms: number;
-  energy_j: number;
-  idle_share_j: number;
-  cost: number;
-  tariff_snapshot: number;
-  method: string;
-  created_at: string;
-}
-
-interface OverheadPool {
-  idle_energy_j: number;
-  idle_kwh: number;
-  idle_cost: number;
-  currency: string;
-  idle_power_w: number;
-  tariff_per_kwh: number;
-  method: string;
-  is_calibrated: boolean;
-}
-
-interface ModelCostStat {
-  model: string;
-  provider: string;
-  request_count: number;
-  total_tokens: number;
-  total_energy_j: number;
-  total_cost: number;
-  cost_per_1m_tokens: number;
-  joules_per_token: number;
-  currency: string;
-}
-
-interface EconomicsCurvePoint {
-  utilization_pct: number;
-  local_cost_per_1m: number;
-  cloud_cost_per_1m: number;
-}
-
-interface EconomicsData {
-  curve: EconomicsCurvePoint[];
-  break_even_utilization_pct: number | null;
-  fixed_hourly_cost_usd: number;
-  active_cost_per_1m_usd: number;
-  cloud_price_per_1m: number;
-  cloud_reference_model: string;
-  currency: string;
-  current_utilization_pct: number;
-  measured_cost_per_1m: number | null;
-  measured_tokens_per_sec: number;
-  total_tokens: number;
-  method: string;
-}
+import { Zap, DollarSign, Cpu, ArrowLeft, RefreshCw, Filter, ShieldCheck, Clock, AlertCircle } from "lucide-react";
+import {
+  fetchLedgerApi,
+  fetchOverheadApi,
+  fetchModelCostPer1mApi,
+  fetchEconomicsApi,
+  ForbiddenError,
+  type LedgerItem,
+  type LedgerSummary,
+  type OverheadPool,
+  type ModelCostStat,
+  type EconomicsData,
+} from "@/lib/api";
+import { useAuthorization } from "@/context/authorization-context";
 
 export function EnergyCostView({ onClose }: { onClose: () => void }) {
+  const { can } = useAuthorization();
+  const canViewEconomics = can("observability:view");
   const [ledgerItems, setLedgerItems] = useState<LedgerItem[]>([]);
   const [overhead, setOverhead] = useState<OverheadPool | null>(null);
   const [modelStats, setModelStats] = useState<ModelCostStat[]>([]);
   const [economics, setEconomics] = useState<EconomicsData | null>(null);
   const [cloudPriceInput, setCloudPriceInput] = useState<string>("5.00");
-  const [summary, setSummary] = useState<Record<string, number> | null>(null);
+  const [summary, setSummary] = useState<LedgerSummary | null>(null);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
   const [modelFilter, setModelFilter] = useState("");
   const [providerFilter, setProviderFilter] = useState("");
 
   const fetchData = useCallback(async () => {
     setLoading(true);
+    setError(null);
     try {
-      const params = new URLSearchParams();
-      if (modelFilter) params.set("model", modelFilter);
-      if (providerFilter) params.set("provider", providerFilter);
-
       const parsedCloud = parseFloat(cloudPriceInput);
-      const econUrl =
-        !Number.isNaN(parsedCloud) && parsedCloud > 0
-          ? `/api/ledger/economics?cloud_price_per_1m=${parsedCloud}`
-          : "/api/ledger/economics";
+      const validCloudPrice = !Number.isNaN(parsedCloud) && parsedCloud > 0 ? parsedCloud : undefined;
 
-      const [ledgerRes, overheadRes, modelsRes, econRes] = await Promise.all([
-        fetch(`/api/ledger?${params.toString()}`, { credentials: "include" }),
-        fetch("/api/ledger/overhead", { credentials: "include" }),
-        fetch("/api/ledger/models/cost-per-1m", { credentials: "include" }),
-        fetch(econUrl, { credentials: "include" }),
+      const [ledgerData, overheadData, modelsData, econData] = await Promise.all([
+        fetchLedgerApi({ model: modelFilter || undefined, provider: providerFilter || undefined }),
+        fetchOverheadApi(),
+        fetchModelCostPer1mApi(),
+        canViewEconomics
+          ? fetchEconomicsApi(validCloudPrice).catch((err) => {
+              if (err instanceof ForbiddenError) return null;
+              throw err;
+            })
+          : Promise.resolve(null),
       ]);
 
-      if (ledgerRes.ok) {
-        const data = await ledgerRes.json();
-        setLedgerItems(data.items || []);
-        setSummary(data.summary || null);
-      }
-      if (overheadRes.ok) {
-        setOverhead(await overheadRes.json());
-      }
-      if (modelsRes.ok) {
-        const mData = await modelsRes.json();
-        setModelStats(mData.models || []);
-      }
-      if (econRes.ok) {
-        setEconomics(await econRes.json());
-      }
+      setLedgerItems(ledgerData.items || []);
+      setSummary(ledgerData.summary || null);
+      setOverhead(overheadData);
+      setModelStats(modelsData);
+      setEconomics(econData);
     } catch (err) {
-      console.error("Failed loading energy ledger:", err);
+      setError(err instanceof Error ? err.message : "Failed loading energy ledger");
     } finally {
       setLoading(false);
     }
-  }, [modelFilter, providerFilter, cloudPriceInput]);
+  }, [modelFilter, providerFilter, cloudPriceInput, canViewEconomics]);
 
   useEffect(() => {
     fetchData();
@@ -155,6 +97,13 @@ export function EnergyCostView({ onClose }: { onClose: () => void }) {
       </div>
 
       <div className="px-8 py-6 space-y-6 max-w-7xl w-full mx-auto">
+        {error && (
+          <div className="p-3 rounded-lg bg-red-500/10 border border-red-500/30 text-xs text-red-300 flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 flex-shrink-0" />
+            <span>{error}</span>
+          </div>
+        )}
+
         {/* KPI Summary Cards */}
         <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
           <div className="p-4 rounded-xl bg-zinc-900/70 border border-zinc-800/80">

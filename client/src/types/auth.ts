@@ -18,6 +18,8 @@ export interface ApiKey {
   created_at: string;
   last_used_at?: string | null;
   is_active: boolean;
+  monthly_budget_usd?: number | null;
+  current_month_spend_usd?: number;
 }
 
 export interface CreateApiKeyResponse {

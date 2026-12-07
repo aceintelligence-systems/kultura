@@ -7,6 +7,7 @@ import { Globe, ChevronDown, ExternalLink, Zap, Info, X, Volume2 } from "lucide-
 import type { Message, WebSource } from "@/types/chat";
 import { ThinkingBlock } from "./thinking-block";
 import { ModelBrandIcon } from "./model-brand-icon";
+import { synthesizeSpeechApi } from "@/lib/api";
 
 function IcoCopy() {
   return (
@@ -280,26 +281,15 @@ function StatsBar({ message, onDelete }: { message: Message; onDelete?: () => vo
     if (speaking || !message.content) return;
     setSpeaking(true);
     try {
-      const csrfMatch = document.cookie.match(/(?:^|;\s*)kultura_csrf=([^;]+)/);
-      const headers: Record<string, string> = { "Content-Type": "application/json" };
-      if (csrfMatch) headers["X-CSRF-Token"] = decodeURIComponent(csrfMatch[1]);
-      const res = await fetch("/api/audio/speech", {
-        method: "POST",
-        credentials: "include",
-        headers,
-        body: JSON.stringify({ input: message.content.slice(0, 4000), voice: "af_heart" }),
-      });
-      if (res.ok) {
-        const blob = await res.blob();
-        const url = URL.createObjectURL(blob);
-        const audio = new Audio(url);
-        audio.onended = () => {
-          URL.revokeObjectURL(url);
-          setSpeaking(false);
-        };
-        await audio.play();
-        return;
-      }
+      const blob = await synthesizeSpeechApi(message.content.slice(0, 4000), "af_heart");
+      const url = URL.createObjectURL(blob);
+      const audio = new Audio(url);
+      audio.onended = () => {
+        URL.revokeObjectURL(url);
+        setSpeaking(false);
+      };
+      await audio.play();
+      return;
     } catch {
       // TTS sidecar unavailable
     }

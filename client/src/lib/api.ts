@@ -522,15 +522,56 @@ export async function fetchMyUsageApi(): Promise<UserUsage> {
 
 // ── USER API KEYS (FOR CODING AGENTS) ──
 
-export async function fetchApiKeysApi(): Promise<ApiKey[]> {
-  return await apiFetch<ApiKey[]>("/api/auth/api-keys");
+interface RawApiKeyPayload {
+  id: string;
+  key_name?: string;
+  name?: string;
+  key_prefix: string;
+  created_at: string;
+  last_used_at?: string | null;
+  is_active: boolean;
+  monthly_budget_usd?: number | null;
+  current_month_spend_usd?: number;
+  raw_key?: string | null;
+  api_key?: RawApiKeyPayload;
 }
 
-export async function createApiKeyApi(name: string): Promise<CreateApiKeyResponse> {
-  return await apiFetch<CreateApiKeyResponse>("/api/auth/api-keys", {
+function normalizeApiKey(raw: RawApiKeyPayload): ApiKey {
+  return {
+    id: raw.id,
+    name: raw.name || raw.key_name || "Unnamed Key",
+    key_prefix: raw.key_prefix,
+    created_at: raw.created_at,
+    last_used_at: raw.last_used_at ?? null,
+    is_active: raw.is_active,
+    monthly_budget_usd: raw.monthly_budget_usd ?? null,
+    current_month_spend_usd: raw.current_month_spend_usd ?? 0,
+  };
+}
+
+export async function fetchApiKeysApi(): Promise<ApiKey[]> {
+  const rawList = await apiFetch<RawApiKeyPayload[]>("/api/auth/api-keys");
+  return rawList.map(normalizeApiKey);
+}
+
+export async function createApiKeyApi(
+  name: string,
+  monthlyBudgetUsd?: number | null
+): Promise<CreateApiKeyResponse> {
+  const raw = await apiFetch<RawApiKeyPayload>("/api/auth/api-keys", {
     method: "POST",
-    body: JSON.stringify({ name }),
+    body: JSON.stringify({
+      name,
+      ...(monthlyBudgetUsd !== undefined && monthlyBudgetUsd !== null
+        ? { monthly_budget_usd: monthlyBudgetUsd }
+        : {}),
+    }),
   });
+  const keyItem = normalizeApiKey(raw.api_key ?? raw);
+  return {
+    api_key: keyItem,
+    raw_key: raw.raw_key || "",
+  };
 }
 
 export async function revokeApiKeyApi(keyId: string): Promise<void> {
@@ -562,3 +603,247 @@ export async function fetchObservabilityTraces(
 export async function fetchObservabilityUserStats(): Promise<UserObservabilityStat[]> {
   return await apiFetch<UserObservabilityStat[]>("/api/observability/user-stats");
 }
+
+// ── ENERGY LEDGER & ECONOMICS API ──
+
+export interface LedgerItem {
+  id: string;
+  request_id: string;
+  user_id: string;
+  api_key_id?: string | null;
+  provider: string;
+  model: string;
+  prompt_tokens: number;
+  completion_tokens: number;
+  total_tokens: number;
+  duration_ms: number;
+  energy_j: number;
+  idle_share_j: number;
+  cost: number;
+  tariff_snapshot: number;
+  method: string;
+  created_at: string;
+}
+
+export interface LedgerSummary {
+  total_energy_j: number;
+  total_cost: number;
+  total_tokens: number;
+  currency: string;
+  measured_count: number;
+  estimated_count: number;
+}
+
+export interface LedgerResponse {
+  items: LedgerItem[];
+  total: number;
+  page: number;
+  limit: number;
+  summary: LedgerSummary;
+}
+
+export interface OverheadPool {
+  idle_energy_j: number;
+  idle_kwh: number;
+  idle_cost: number;
+  currency: string;
+  idle_power_w: number;
+  tariff_per_kwh: number;
+  method: string;
+  is_calibrated: boolean;
+}
+
+export interface ModelCostStat {
+  model: string;
+  provider: string;
+  request_count: number;
+  total_tokens: number;
+  total_energy_j: number;
+  total_cost: number;
+  cost_per_1m_tokens: number;
+  joules_per_token: number;
+  currency: string;
+}
+
+export interface EconomicsCurvePoint {
+  utilization_pct: number;
+  local_cost_per_1m: number;
+  cloud_cost_per_1m: number;
+}
+
+export interface EconomicsData {
+  curve: EconomicsCurvePoint[];
+  break_even_utilization_pct: number | null;
+  fixed_hourly_cost_usd: number;
+  active_cost_per_1m_usd: number;
+  cloud_price_per_1m: number;
+  cloud_reference_model: string;
+  currency: string;
+  current_utilization_pct: number;
+  measured_cost_per_1m: number | null;
+  measured_tokens_per_sec: number;
+  total_tokens: number;
+  method: string;
+}
+
+export async function fetchLedgerApi(filters: {
+  model?: string;
+  provider?: string;
+  page?: number;
+  limit?: number;
+} = {}): Promise<LedgerResponse> {
+  const params = new URLSearchParams();
+  if (filters.model) params.set("model", filters.model);
+  if (filters.provider) params.set("provider", filters.provider);
+  if (filters.page) params.set("page", String(filters.page));
+  if (filters.limit) params.set("limit", String(filters.limit));
+  const qs = params.toString();
+  return await apiFetch<LedgerResponse>(`/api/ledger${qs ? `?${qs}` : ""}`);
+}
+
+export async function fetchOverheadApi(): Promise<OverheadPool> {
+  return await apiFetch<OverheadPool>("/api/ledger/overhead");
+}
+
+export async function fetchModelCostPer1mApi(): Promise<ModelCostStat[]> {
+  const res = await apiFetch<{ models?: ModelCostStat[] }>("/api/ledger/models/cost-per-1m");
+  return res.models || [];
+}
+
+export async function fetchEconomicsApi(cloudPricePer1m?: number): Promise<EconomicsData> {
+  const qs =
+    cloudPricePer1m && cloudPricePer1m > 0
+      ? `?cloud_price_per_1m=${encodeURIComponent(String(cloudPricePer1m))}`
+      : "";
+  return await apiFetch<EconomicsData>(`/api/ledger/economics${qs}`);
+}
+
+// ── RAG KNOWLEDGE BASE, VOICE AUDIO & MCP API ──
+
+export interface RagDocument {
+  id: string;
+  filename: string;
+  content_type: string;
+  char_count: number;
+  chunk_count: number;
+  parser_used: string;
+  created_at: string | null;
+}
+
+export interface RagMatch {
+  chunk_id: string;
+  document_id: string;
+  filename: string;
+  chunk_index: number;
+  content: string;
+  score: number;
+  embedding_model: string;
+}
+
+export interface McpTool {
+  name: string;
+  description?: string;
+}
+
+export interface RagSidecarStatus {
+  embeddings?: { available: boolean; fallback_active: boolean };
+  parser?: { available: boolean; native_text_supported: boolean };
+}
+
+export interface AudioSidecarStatus {
+  stt?: { available: boolean };
+  tts?: { available: boolean; default_voice?: string };
+}
+
+export interface McpSidecarStatus {
+  available: boolean;
+  offline_mode?: boolean;
+}
+
+export async function fetchRagDocumentsApi(): Promise<RagDocument[]> {
+  const data = await apiFetch<{ documents?: RagDocument[] }>("/api/rag/documents");
+  return data.documents || [];
+}
+
+export async function uploadRagDocumentApi(file: File): Promise<RagDocument> {
+  const formData = new FormData();
+  formData.append("file", file);
+  return await apiFetch<RagDocument>("/api/rag/documents", {
+    method: "POST",
+    body: formData,
+  });
+}
+
+export async function deleteRagDocumentApi(docId: string): Promise<void> {
+  await apiFetch(`/api/rag/documents/${encodeURIComponent(docId)}`, {
+    method: "DELETE",
+  });
+}
+
+export async function queryRagApi(query: string, topK: number = 4): Promise<RagMatch[]> {
+  const data = await apiFetch<{ matches?: RagMatch[] }>("/api/rag/query", {
+    method: "POST",
+    body: JSON.stringify({ query, top_k: topK }),
+  });
+  return data.matches || [];
+}
+
+export async function fetchRagStatusApi(): Promise<RagSidecarStatus> {
+  return await apiFetch<RagSidecarStatus>("/api/rag/status");
+}
+
+export async function fetchAudioStatusApi(): Promise<AudioSidecarStatus> {
+  return await apiFetch<AudioSidecarStatus>("/api/audio/status");
+}
+
+export async function fetchMcpStatusApi(): Promise<McpSidecarStatus> {
+  return await apiFetch<McpSidecarStatus>("/api/mcp/status");
+}
+
+export async function fetchMcpToolsApi(): Promise<McpTool[]> {
+  const data = await apiFetch<{ tools?: McpTool[] }>("/api/mcp/tools");
+  return data.tools || [];
+}
+
+export async function transcribeAudioApi(
+  audioBlob: Blob,
+  filename: string = "voice.webm"
+): Promise<{ text?: string }> {
+  const form = new FormData();
+  form.append("file", audioBlob, filename);
+  return await apiFetch<{ text?: string }>("/api/audio/transcribe", {
+    method: "POST",
+    body: form,
+  });
+}
+
+export async function synthesizeSpeechApi(
+  input: string,
+  voice: string = "af_heart"
+): Promise<Blob> {
+  const res = await fetch(`${API_BASE}/api/audio/speech`, {
+    method: "POST",
+    headers: getAuthHeaders({ "Content-Type": "application/json" }),
+    credentials: "include",
+    body: JSON.stringify({ input, voice }),
+  });
+
+  if (!res.ok) {
+    let errDetail = res.statusText;
+    try {
+      const errJson = await res.json();
+      errDetail = errJson.detail || errJson.message || errDetail;
+    } catch {}
+    if (res.status === 401) {
+      onUnauthorizedCallback?.();
+      throw new UnauthorizedError(errDetail);
+    }
+    if (res.status === 403) {
+      throw new ForbiddenError(errDetail);
+    }
+    throw new ApiError(errDetail || "TTS request failed", res.status);
+  }
+
+  return await res.blob();
+}
+
