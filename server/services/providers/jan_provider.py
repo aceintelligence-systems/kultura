@@ -15,14 +15,6 @@ class JanProvider(BaseProvider):
     def name(self) -> str:
         return "jan"
 
-    @property
-    def display_name(self) -> str:
-        return "Jan"
-
-    @property
-    def is_container(self) -> bool:
-        return False
-
     def get_base_url(self) -> str:
         return settings.JAN_BASE_URL
 
@@ -58,6 +50,7 @@ class JanProvider(BaseProvider):
                     data = resp.json()
                     for item in data.get("data", []):
                         m_id = item.get("id", "")
+                        ctx = item.get("ctx_len") or item.get("context_length") or item.get("max_context_length")
                         models.append(
                             ModelInfo(
                                 id=m_id,
@@ -65,6 +58,9 @@ class JanProvider(BaseProvider):
                                 provider=self.name,
                                 format="gguf",
                                 is_active=True,
+                                supports_vision=any(tok in m_id.lower() for tok in ("vision", "-vl", "llava")),
+                                context_length=ctx if isinstance(ctx, int) else None,
+                                active_context_length=ctx if isinstance(ctx, int) else None,
                             )
                         )
         except Exception as e:

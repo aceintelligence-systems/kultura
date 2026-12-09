@@ -22,7 +22,7 @@ import type {
   UserObservabilityStat,
 } from "@/types/observability";
 
-const API_BASE = process.env.NEXT_PUBLIC_SERVER_URL || "http://localhost:8000";
+export const API_BASE = process.env.NEXT_PUBLIC_SERVER_URL || "http://localhost:8000";
 
 // ── GLOBAL TYPED API ERRORS ──
 
@@ -244,7 +244,7 @@ export async function loadModelStream(
 }
 
 export async function unloadAllVram(): Promise<void> {
-  await apiFetch("/api/providers/unload", { method: "POST" });
+  await apiFetch("/api/vram/eject", { method: "POST" });
 }
 
 // ── SESSIONS & MESSAGES API ──
@@ -315,6 +315,7 @@ export async function fetchSessionMessages(sessionId: string): Promise<Message[]
       attachments: m.attachments || [],
       sources: m.sources || [],
       tokenCount: m.metrics?.completion_tokens,
+      promptTokens: m.metrics?.prompt_tokens,
       tokPerSec: m.metrics?.tokens_per_sec,
       ttftMs: m.metrics?.ttft_ms,
       responseTimeMs: m.metrics?.total_duration_ms,
@@ -724,6 +725,9 @@ export interface RagDocument {
   id: string;
   filename: string;
   content_type: string;
+  content_sha256?: string | null;
+  status?: "queued" | "parsing" | "chunking" | "embedding" | "ready" | "failed" | string;
+  error_message?: string | null;
   char_count: number;
   chunk_count: number;
   parser_used: string;
@@ -735,9 +739,14 @@ export interface RagMatch {
   document_id: string;
   filename: string;
   chunk_index: number;
+  page_number?: number | null;
+  section_heading?: string | null;
+  chunk_text?: string;
   content: string;
+  similarity_score?: number;
   score: number;
   embedding_model: string;
+  latency_ms?: number;
 }
 
 export interface McpTool {

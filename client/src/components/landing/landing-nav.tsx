@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useState, useRef, useEffect } from "react";
 import { ArrowUpRight, ChevronDown, Menu, X } from "lucide-react";
 
@@ -34,11 +35,14 @@ const NAV_DROPDOWNS = [
 ];
 
 interface LandingNavProps {
-  onOpenConsole: () => void;
+  consoleHref?: string;
   consoleLabel?: string;
 }
 
-export function LandingNav({ onOpenConsole, consoleLabel = "Open Console" }: LandingNavProps) {
+export function LandingNav({
+  consoleHref = "/login",
+  consoleLabel = "Open Console",
+}: LandingNavProps) {
   const [openMenu, setOpenMenu] = useState<string | null>(null);
   const [mobileOpen, setMobileOpen] = useState(false);
   const navRef = useRef<HTMLDivElement>(null);
@@ -54,11 +58,11 @@ export function LandingNav({ onOpenConsole, consoleLabel = "Open Console" }: Lan
   }, []);
 
   return (
-    <header className="sticky top-0 z-40 w-full bg-white/95 border-b border-[#E5E7EB]" ref={navRef}>
-      <div className="mx-auto max-w-6xl px-6 py-3 flex items-center justify-between gap-4">
-        <a href="#" className="flex items-center shrink-0">
+    <header className="relative z-40 w-full bg-transparent" ref={navRef}>
+      <div className="mx-auto max-w-6xl px-6 py-3.5 flex items-center justify-between gap-4">
+        <Link href="/" className="flex items-center shrink-0">
           <span className="editorial-display text-2xl tracking-tight text-[#181920]">Kultura</span>
-        </a>
+        </Link>
 
         <nav className="hidden lg:flex items-center gap-1 rounded-full bg-[#F7F8FB] border border-[#E5E7EB] p-1">
           {NAV_DROPDOWNS.map((menu) => {
@@ -103,14 +107,13 @@ export function LandingNav({ onOpenConsole, consoleLabel = "Open Console" }: Lan
         </nav>
 
         <div className="hidden sm:flex items-center gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={onOpenConsole}
-            className="inline-flex items-center gap-1.5 rounded-full bg-[#1E2033] hover:bg-[#111322] text-white px-5 py-2 text-[14px] font-medium transition-colors cursor-pointer"
+          <Link
+            href={consoleHref}
+            className="inline-flex items-center gap-1.5 rounded-full bg-[#1E2033] hover:bg-[#111322] text-white px-5 py-2 text-[14px] font-medium transition-colors"
           >
             <span>{consoleLabel}</span>
             <ArrowUpRight className="w-3.5 h-3.5" />
-          </button>
+          </Link>
           <a
             href="https://github.com/aceintelligence-systems/kultura"
             target="_blank"
@@ -143,16 +146,13 @@ export function LandingNav({ onOpenConsole, consoleLabel = "Open Console" }: Lan
               {["Platform Showcase", "Architecture Pillars", "Developer APIs", "Deploy"][idx]}
             </a>
           ))}
-          <button
-            type="button"
-            onClick={() => {
-              setMobileOpen(false);
-              onOpenConsole();
-            }}
-            className="w-full rounded-full bg-[#1E2033] text-white py-2 text-sm font-medium cursor-pointer"
+          <Link
+            href={consoleHref}
+            onClick={() => setMobileOpen(false)}
+            className="block w-full text-center rounded-full bg-[#1E2033] text-white py-2 text-sm font-medium"
           >
             {consoleLabel}
-          </button>
+          </Link>
         </div>
       )}
     </header>

@@ -181,11 +181,16 @@ class KnowledgeDocumentModel(Base):
 
     id = Column(String, primary_key=True, index=True)
     user_id = Column(String, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    session_id = Column(String(36), ForeignKey("sessions.id", ondelete="CASCADE"), nullable=True, index=True)
     filename = Column(String(512), nullable=False)
     content_type = Column(String(128), default="text/plain", nullable=False)
+    content_sha256 = Column(String(64), nullable=True, index=True)
+    status = Column(String(32), default="ready", nullable=False)  # "queued"|"parsing"|"chunking"|"embedding"|"ready"|"failed"
+    error_message = Column(Text, nullable=True)
+    file_path = Column(String(512), nullable=True)
     char_count = Column(Integer, default=0, nullable=False)
     chunk_count = Column(Integer, default=0, nullable=False)
-    parser_used = Column(String(64), default="native", nullable=False)  # "docling" | "native"
+    parser_used = Column(String(64), default="native", nullable=False)
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False, index=True)
 
     chunks = relationship("KnowledgeChunkModel", back_populates="document", cascade="all, delete-orphan")
@@ -198,9 +203,12 @@ class KnowledgeChunkModel(Base):
     id = Column(String, primary_key=True, index=True)
     document_id = Column(String, ForeignKey("knowledge_documents.id", ondelete="CASCADE"), nullable=False, index=True)
     user_id = Column(String, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    session_id = Column(String(36), nullable=True, index=True)
     chunk_index = Column(Integer, nullable=False)
+    page_number = Column(Integer, nullable=True)
+    section_heading = Column(String(256), nullable=True)
     content = Column(Text, nullable=False)
-    embedding = Column(JSON, nullable=False)  # Float vector from EmbedCrate or deterministic fallback
+    embedding = Column(JSON, nullable=False)
     embedding_model = Column(String(128), default="BAAI/bge-small-en-v1.5", nullable=False)
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
 

@@ -41,7 +41,7 @@ export function HubToolbar({
               type="text"
               value={query}
               onChange={(e) => onChangeQuery(e.target.value)}
-              placeholder="Search models or exact repo (e.g. Qwen/Qwen2.5-Coder-7B-GGUF)..."
+              placeholder="Search LLMs, Vision, Video (Wan2.1, LTX), Audio or repo ID..."
               className="w-full pl-9 pr-8 py-2 rounded-full bg-[var(--bg-surface)] border border-[var(--border-strong)] text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--accent-warm)] transition-colors"
             />
             {query && (
@@ -55,7 +55,7 @@ export function HubToolbar({
             )}
           </div>
           <span className="text-[11px] text-[var(--text-muted)] font-mono shrink-0">
-            Showing {filteredCount} verified GGUF model{filteredCount === 1 ? "" : "s"}
+            Showing {filteredCount} model{filteredCount === 1 ? "" : "s"}
           </span>
         </div>
 

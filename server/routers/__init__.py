@@ -10,6 +10,12 @@ from routers.ledger import router as ledger_router
 from routers.audio import router as audio_router
 from routers.rag import router as rag_router
 from routers.mcp import router as mcp_router
+from routers.session_compact import router as session_compact_router
+from routers.session_edit import router as session_edit_router
+from routers.files import router as files_router
+from routers.vram import router as vram_router
+from routers.sidecars import router as sidecars_router
+from routers.integrations import router as integrations_router
 
 __all__ = [
     "providers_router",
@@ -24,6 +30,10 @@ __all__ = [
     "audio_router",
     "rag_router",
     "mcp_router",
+    "session_compact_router",
+    "session_edit_router",
+    "files_router",
+    "vram_router",
+    "sidecars_router",
+    "integrations_router",
 ]
-
-

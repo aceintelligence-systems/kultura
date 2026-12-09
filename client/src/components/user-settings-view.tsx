@@ -5,7 +5,7 @@ import type { User } from "@/types/auth";
 import { useUserSettings } from "@/hooks/use-user-settings";
 import { SettingsProfileTab } from "./settings-profile-tab";
 import { SettingsKeysTab } from "./settings-keys-tab";
-import { CodingAgentsTab, PersonalUsageTab } from "./settings-agents-usage-tab";
+import { CodingAgentsGuide, PersonalUsageTab } from "./settings-agents-usage-tab";
 
 interface UserSettingsViewProps {
   currentUser: User | null;
@@ -103,11 +103,12 @@ export function UserSettingsView({ currentUser, onUserUpdated, onBackToChat }: U
         )}
 
         {activeTab === "coding_agents" && (
-          <CodingAgentsTab
+          <CodingAgentsGuide
             selectedAgentId={selectedAgentId}
             onSelectAgent={setSelectedAgentId}
-            copiedSnippet={s.copiedSnippet}
-            onCopySnippet={(snip) => s.handleCopy(snip, true)}
+            apiKeys={s.apiKeys}
+            createdRawKey={s.createdRawKey}
+            onOpenKeysTab={() => setActiveTab("api_keys")}
           />
         )}
 

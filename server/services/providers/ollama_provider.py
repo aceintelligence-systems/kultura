@@ -16,66 +16,54 @@ class OllamaProvider(BaseProvider):
     def name(self) -> str:
         return "ollama"
 
-    @property
-    def display_name(self) -> str:
-        return "Ollama"
-
-    @property
-    def is_container(self) -> bool:
-        return True
-
-    @property
-    def container_name(self) -> Optional[str]:
-        return "kultura-ollama"
-
     def get_base_url(self) -> str:
-        # Check docker network url vs localhost
         return settings.OLLAMA_BASE_URL
 
-    async def _resolve_url(self) -> str:
+    async def _find_healthy_url(self) -> Optional[str]:
         for url in ["http://host.docker.internal:11434", settings.LOCAL_OLLAMA_URL, settings.OLLAMA_BASE_URL]:
             try:
                 async with httpx.AsyncClient(timeout=1.5) as client:
-                    resp = await client.get(f"{url}/api/version")
-                    if resp.status_code == 200:
+                    if (await client.get(f"{url}/api/version")).status_code == 200:
                         return url
             except Exception:
                 pass
-        return settings.OLLAMA_BASE_URL
+        return None
+
+    async def _resolve_url(self) -> str:
+        return (await self._find_healthy_url()) or settings.OLLAMA_BASE_URL
 
     async def check_health(self) -> bool:
-        for url in ["http://host.docker.internal:11434", settings.LOCAL_OLLAMA_URL, settings.OLLAMA_BASE_URL]:
-            try:
-                async with httpx.AsyncClient(timeout=1.5) as client:
-                    resp = await client.get(f"{url}/api/version")
-                    if resp.status_code == 200:
-                        return True
-            except Exception:
-                pass
-        return False
+        return (await self._find_healthy_url()) is not None
 
     async def list_models(self) -> List[ModelInfo]:
-        models = []
-        base_url = await self._resolve_url()
-        active_models = set()
+        from services.context_meta import fetch_ollama_model_meta
 
+        models: List[ModelInfo] = []
+        base_url = await self._resolve_url()
+        active_ctx: Dict[str, Optional[int]] = {}
         try:
-            async with httpx.AsyncClient(timeout=2.0) as client:
-                # Check currently running/loaded models in VRAM
+            async with httpx.AsyncClient(timeout=2.5) as client:
                 try:
                     ps_resp = await client.get(f"{base_url}/api/ps")
                     if ps_resp.status_code == 200:
-                        data = ps_resp.json()
-                        for m in data.get("models", []):
-                            active_models.add(m.get("name"))
+                        for pm in ps_resp.json().get("models", []):
+                            if pm.get("name"):
+                                active_ctx[pm["name"]] = pm.get("context_length")
                 except Exception:
                     pass
-
-                # List tags
                 resp = await client.get(f"{base_url}/api/tags")
                 if resp.status_code == 200:
                     for m in resp.json().get("models", []):
                         name = m.get("name", "")
+                        details = m.get("details", {}) or {}
+                        caps = [str(c).lower() for c in (m.get("capabilities") or [])]
+                        meta = await fetch_ollama_model_meta(client, base_url, name, details)
+                        is_active = name in active_ctx
+                        supports_vision = (
+                            "vision" in caps
+                            or bool(meta.get("supports_vision"))
+                            or any(tok in name.lower() for tok in ("vision", "-vl", "llava", "minicpm-v"))
+                        )
                         models.append(
                             ModelInfo(
                                 id=name,
@@ -83,13 +71,19 @@ class OllamaProvider(BaseProvider):
                                 provider=self.name,
                                 size_bytes=m.get("size"),
                                 format="ollama",
-                                is_active=name in active_models,
+                                is_active=is_active,
+                                supports_vision=supports_vision,
+                                context_length=meta.get("context_length"),
+                                active_context_length=active_ctx.get(name) if is_active else None,
+                                architecture=meta.get("architecture"),
+                                parameter_size=meta.get("parameter_size"),
+                                quantization_level=meta.get("quantization_level"),
                             )
                         )
         except Exception as e:
             logger.debug(f"Failed to query Ollama tags: {e}")
-
         return models
+
 
     async def unload(self, model: Optional[str] = None) -> bool:
         base_url = await self._resolve_url()
@@ -150,10 +144,41 @@ class OllamaProvider(BaseProvider):
         url = f"{base_url}/api/chat"
         stream_timeout = httpx.Timeout(connect=10.0, read=60.0, write=10.0, pool=10.0)
 
+        # Convert OpenAI multimodal content arrays into native Ollama {content, images} messages
+        ollama_messages: List[Dict[str, Any]] = []
+        for raw_msg in payload.get("messages", []):
+            role = raw_msg.get("role", "user")
+            raw_content = raw_msg.get("content", "")
+            if isinstance(raw_content, list):
+                text_parts: List[str] = []
+                images_b64: List[str] = []
+                for part in raw_content:
+                    if not isinstance(part, dict):
+                        continue
+                    ptype = part.get("type")
+                    if ptype == "text":
+                        txt = str(part.get("text") or "")
+                        if txt:
+                            text_parts.append(txt)
+                    elif ptype == "image_url":
+                        url_val = str((part.get("image_url") or {}).get("url") or "")
+                        if url_val:
+                            b64 = url_val.split(",", 1)[1] if "," in url_val else url_val
+                            images_b64.append(b64)
+                msg_entry: Dict[str, Any] = {
+                    "role": role,
+                    "content": "\n".join(text_parts) if text_parts else "",
+                }
+                if images_b64:
+                    msg_entry["images"] = images_b64
+                ollama_messages.append(msg_entry)
+            else:
+                ollama_messages.append({"role": role, "content": str(raw_content or "")})
+
         # Build native Ollama chat payload to strictly honor "think": False/True
         ollama_payload: Dict[str, Any] = {
             "model": payload.get("model"),
-            "messages": payload.get("messages", []),
+            "messages": ollama_messages,
             "stream": True,
             "options": payload.get("options", {}),
         }

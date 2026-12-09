@@ -32,10 +32,10 @@ export function ModelHubView({
             <HuggingFace.Color size={22} />
           </div>
           <div>
-            <span className="editorial-eyebrow">GGUF Ecosystem</span>
+            <span className="editorial-eyebrow">Multi-Modal Ecosystem</span>
             <h1 className="editorial-display text-2xl mt-0.5">Hugging Face Model Hub</h1>
             <p className="text-xs text-[var(--text-muted)] mt-0.5">
-              Discover, verify GPU VRAM fit, and download models directly into Ollama, llama.cpp, or KoboldCpp.
+              Discover LLMs, Code, Vision, Audio &amp; Video models (GGUF, Safetensors, Diffusers, ONNX) with VRAM fit estimates.
             </p>
           </div>
         </div>
@@ -71,8 +71,8 @@ export function ModelHubView({
         ) : hub.filteredModels.length === 0 ? (
           <div className="h-64 flex flex-col items-center justify-center gap-2 text-[var(--text-muted)]">
             <Layers className="w-8 h-8 opacity-40" />
-            <p className="text-sm font-medium text-[var(--text-secondary)]">No GGUF models matched your query</p>
-            <p className="text-xs">Try searching for generic tags like &quot;Qwen&quot;, &quot;Llama&quot;, or &quot;Gemma&quot;.</p>
+            <p className="text-sm font-medium text-[var(--text-secondary)]">No models matched your filter</p>
+            <p className="text-xs">Try &quot;All Models&quot; or search &quot;Qwen&quot;, &quot;FLUX&quot;, &quot;Whisper&quot;, or &quot;Wan2.1&quot;.</p>
           </div>
         ) : hub.viewMode === "grid" ? (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">

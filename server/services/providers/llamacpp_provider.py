@@ -18,18 +18,6 @@ class LlamaCppProvider(BaseProvider):
     def name(self) -> str:
         return "llamacpp"
 
-    @property
-    def display_name(self) -> str:
-        return "llama.cpp"
-
-    @property
-    def is_container(self) -> bool:
-        return True
-
-    @property
-    def container_name(self) -> Optional[str]:
-        return "kultura-llamacpp"
-
     def get_base_url(self) -> str:
         return settings.LLAMACPP_BASE_URL
 
@@ -58,11 +46,12 @@ class LlamaCppProvider(BaseProvider):
         return False
 
     async def list_models(self) -> List[ModelInfo]:
-        """Scans shared models directory for .gguf files so models are discoverable even when stopped."""
+        """Scans shared models directory for .gguf files and enriches GGUF & /props context metadata."""
+        from services.context_meta import read_gguf_context_meta
+
         models: List[ModelInfo] = []
         models_dir = Path(settings.MODELS_DIR) if Path(settings.MODELS_DIR).exists() else Path("./models").resolve()
 
-        # First, scan filesystem
         mmproj_files = []
         if models_dir.exists():
             for f in models_dir.glob("*.gguf"):
@@ -77,14 +66,14 @@ class LlamaCppProvider(BaseProvider):
                 if "mmproj" in f.name.lower():
                     continue
 
-                # Find matching mmproj if any
                 matching_mmproj = None
                 base_stem = f.stem.split(".")[0].lower()
                 for mm in mmproj_files:
-                    if base_stem in mm.lower() or "mmproj" in mm.lower():
+                    if base_stem in mm.lower():
                         matching_mmproj = mm
                         break
 
+                gguf_meta = read_gguf_context_meta(f)
                 models.append(
                     ModelInfo(
                         id=f.name,
@@ -94,10 +83,13 @@ class LlamaCppProvider(BaseProvider):
                         format="gguf",
                         mmproj=matching_mmproj,
                         is_active=False,
+                        supports_vision=bool(matching_mmproj),
+                        context_length=gguf_meta.get("context_length"),
+                        architecture=gguf_meta.get("architecture"),
+                        parameter_size=gguf_meta.get("parameter_size"),
                     )
                 )
 
-        # Check if container is running and mark active model
         status = docker_manager.get_container_status(self.container_name)
         if status.get("running"):
             try:
@@ -106,10 +98,14 @@ class LlamaCppProvider(BaseProvider):
                     resp = await client.get(f"{base_url}/props")
                     if resp.status_code == 200:
                         props = resp.json()
-                        current_model = props.get("default_generation_settings", {}).get("model", "")
+                        gen = props.get("default_generation_settings", {}) or {}
+                        current_model = gen.get("model", "") or props.get("model_path", "")
+                        n_ctx = gen.get("n_ctx")
                         for m in models:
                             if m.name in current_model or m.id in current_model:
                                 m.is_active = True
+                                if isinstance(n_ctx, int) and n_ctx > 0:
+                                    m.active_context_length = n_ctx
             except Exception:
                 pass
 
@@ -127,12 +123,10 @@ class LlamaCppProvider(BaseProvider):
             yield {"step": "error", "message": f"Model '{model}' not found in {settings.MODELS_DIR}. Place .gguf in ./models."}
             return
 
+        from services.docker_engine_launcher import restart_llamacpp_with_model
+
         yield {"step": "starting_container", "message": f"Checking llama.cpp container for {model}..."}
-        res = await docker_manager.restart_llamacpp_with_model(model, mmproj)
-        if isinstance(res, tuple):
-            success, err_msg = res
-        else:
-            success, err_msg = res, None
+        success, err_msg = await restart_llamacpp_with_model(model, mmproj)
 
         if not success:
             yield {"step": "error", "message": err_msg or f"Failed to launch {self.container_name} container"}

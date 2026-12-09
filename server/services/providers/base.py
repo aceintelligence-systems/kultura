@@ -1,10 +1,15 @@
 from abc import ABC, abstractmethod
 from typing import List, Optional, AsyncGenerator, Dict, Any
 from schemas.provider_schemas import ModelInfo
+from core.registry import get_provider, get_display_name, is_docker_provider
 
 
 class BaseProvider(ABC):
-    """Abstract base class for all inference engine adapters."""
+    """Abstract base class for all inference engine adapters.
+
+    display_name, is_container and container_name are derived from the single
+    provider registry (core/registry.py) by `name` — subclasses never redefine them.
+    """
 
     @property
     @abstractmethod
@@ -12,18 +17,18 @@ class BaseProvider(ABC):
         pass
 
     @property
-    @abstractmethod
     def display_name(self) -> str:
-        pass
+        return get_display_name(self.name)
 
     @property
-    @abstractmethod
     def is_container(self) -> bool:
-        pass
+        return is_docker_provider(self.name)
 
     @property
     def container_name(self) -> Optional[str]:
-        return None
+        if not self.is_container:
+            return None
+        return get_provider(self.name).container_name
 
     @abstractmethod
     def get_base_url(self) -> str:

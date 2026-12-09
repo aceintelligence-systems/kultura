@@ -19,9 +19,17 @@ class SpeechRequest(BaseModel):
     speed: float = Field(1.0, ge=0.25, le=4.0)
 
 
+AVAILABLE_VOICES = ["af_heart", "af_bella", "am_adam", "bf_emma"]
+
+
 @app.get("/health")
 def health():
-    return {"status": "ok", "service": "kultura-kokoro"}
+    return {"status": "ok", "service": "kultura-kokoro", "voices": len(AVAILABLE_VOICES)}
+
+
+@app.get("/v1/audio/voices")
+def list_voices():
+    return {"voices": AVAILABLE_VOICES}
 
 
 @app.post("/v1/audio/speech")

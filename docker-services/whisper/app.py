@@ -31,10 +31,20 @@ def get_model() -> WhisperModel:
     return _model
 
 
+def _active_device() -> str:
+    if WHISPER_DEVICE in ("cuda", "cpu"):
+        return WHISPER_DEVICE
+    try:
+        import ctranslate2
+        return "cuda" if ctranslate2.get_cuda_device_count() > 0 else "cpu"
+    except Exception:
+        return "cpu"
+
+
 @app.get("/")
 @app.get("/health")
 def health():
-    return {"status": "ok", "service": "kultura-whisper", "model": WHISPER_MODEL_SIZE}
+    return {"status": "ok", "service": "kultura-whisper", "model": WHISPER_MODEL_SIZE, "device": _active_device()}
 
 
 @app.post("/v1/audio/transcriptions")

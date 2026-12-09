@@ -90,10 +90,10 @@ export function HubFilesDrawer({
               </div>
               <div>
                 <p className="text-sm font-medium text-[var(--text-primary)]">
-                  No downloadable GGUF weights found in this repository
+                  No downloadable model weight files found in this repository
                 </p>
                 <p className="text-xs text-[var(--text-secondary)] mt-1 max-w-md">
-                  This repository does not contain compatible standalone .gguf quantization files or the weights are stored in non-standard branches.
+                  This repository does not contain standalone .gguf, .safetensors, .onnx, or .bin weight checkpoints in its main branch.
                 </p>
               </div>
               <a
@@ -125,25 +125,27 @@ export function HubFilesDrawer({
                 <div className="p-3 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-subtle)]">
                   <span className="editorial-eyebrow block">Context Window</span>
                   <span className="text-xs font-medium text-[var(--text-primary)] font-mono mt-1 block">
-                    {selectedModelMeta?.context_length ? `${selectedModelMeta.context_length.toLocaleString()} ctx` : "32k ctx"}
+                    {selectedModelMeta?.context_length ? `${selectedModelMeta.context_length.toLocaleString()} ctx` : "Standard"}
                   </span>
                 </div>
                 <div className="p-3 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-subtle)]">
                   <span className="editorial-eyebrow block">Ecosystem</span>
-                  <span className="text-xs font-medium text-[var(--accent-warm)] font-mono mt-1 block">GGUF Weights</span>
+                  <span className="text-xs font-medium text-[var(--accent-warm)] font-mono mt-1 block">
+                    {modelDetails?.weights_format || selectedModelMeta?.weights_format || "GGUF"} Weights
+                  </span>
                 </div>
               </div>
 
               <div className="p-3 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-xs text-[var(--text-secondary)]">
                 <span className="font-medium text-[var(--text-primary)]">Hardware Probing:</span>{" "}
-                Fit badges account for model weights + 15% KV-cache overhead against your host GPU.
+                Fit badges account for model weights + 15% KV-cache overhead against your host GPU. Models exceeding 4 GB remain downloadable for CPU/RAM offload.
               </div>
 
               <div className="border border-[var(--border-subtle)] rounded-xl overflow-hidden bg-[var(--bg-canvas)]">
                 <table className="w-full text-left text-xs">
                   <thead className="bg-[var(--bg-elevated)] text-[var(--text-muted)] border-b border-[var(--border-subtle)]">
                     <tr>
-                      <th className="py-2.5 px-3 font-medium">Quantization</th>
+                      <th className="py-2.5 px-3 font-medium">Format / Quant</th>
                       <th className="py-2.5 px-3 font-medium">File Size</th>
                       <th className="py-2.5 px-3 font-medium">VRAM Fit</th>
                       <th className="py-2.5 px-3 font-medium">Target Provider</th>

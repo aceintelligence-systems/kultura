@@ -3,17 +3,19 @@
 import { useState, useCallback, useRef, useEffect } from "react";
 import type { Message, FileAttachment, ChatInferenceSettings } from "@/types/chat";
 import { deleteMessageApi, getAuthHeaders } from "@/lib/api";
+import { uploadChatFileApi, uploadChatImageApi, deleteUploadedFileApi } from "@/lib/files-api";
 
 const API_BASE = process.env.NEXT_PUBLIC_SERVER_URL || "http://localhost:8000";
 
 export const DEFAULT_INFERENCE_SETTINGS: ChatInferenceSettings = {
   system_prompt: "",
-  enable_thinking: false, // Default to Fast mode to avoid long thinking loops on simple prompts
-  reasoning_budget: null, // null = Full / Uncapped thinking (DeepSeek-R1 & Claude style)
+  enable_thinking: false,
+  reasoning_budget: null,
   temperature: 0.7,
   repeat_penalty: 1.1,
   max_tokens: 2048,
   web_search: false,
+  use_knowledge_base: false,
 };
 
 interface UseChatOptions {
@@ -107,68 +109,125 @@ export function useChat({
     );
   }, [updateMessages]);
 
-  const MAX_FILE_SIZE = 10 * 1024 * 1024; // 10MB ceiling
+  const attachmentsRef = useRef<FileAttachment[]>(attachments);
+  attachmentsRef.current = attachments;
 
-  const addAttachment = useCallback((file: File) => {
-    if (file.size > MAX_FILE_SIZE) {
-      alert(`File "${file.name}" exceeds the 10MB limit.`);
-      return;
-    }
-    const reader = new FileReader();
-    reader.onload = () => {
-      const base64Data = reader.result as string;
+  const addAttachment = useCallback(
+    (file: File) => {
+      const isImage = file.type.startsWith("image/");
+      const maxBytes = isImage ? 10 * 1024 * 1024 : 25 * 1024 * 1024;
+      if (file.size > maxBytes) {
+        alert(`File "${file.name}" exceeds the ${isImage ? "10MB" : "25MB"} limit.`);
+        return;
+      }
+
+      if (isImage) {
+        const currentImages = attachmentsRef.current.filter(
+          (a) => a.type.startsWith("image/") || Boolean(a.imageId)
+        ).length;
+        if (currentImages >= 4) {
+          alert("Maximum 4 images per message allowed.");
+          return;
+        }
+      }
+
+      const localId = crypto.randomUUID();
+      if (isImage) {
+        const previewUrl = URL.createObjectURL(file);
+        setAttachments((prev) => [
+          ...prev,
+          {
+            id: localId,
+            name: file.name,
+            size: file.size,
+            type: file.type || "image/png",
+            data: previewUrl,
+            status: "uploading",
+          },
+        ]);
+
+        uploadChatImageApi(file)
+          .then((res) => {
+            setAttachments((prev) =>
+              prev.map((a) =>
+                a.id === localId
+                  ? {
+                      ...a,
+                      id: res.image_id,
+                      imageId: res.image_id,
+                      name: res.filename,
+                      size: res.size,
+                      type: res.type,
+                      width: res.width,
+                      height: res.height,
+                      estimatedVisionTokens: res.estimated_vision_tokens,
+                      imageUrl: res.image_url,
+                      data: res.inference_data_url,
+                      status: "ready",
+                    }
+                  : a
+              )
+            );
+          })
+          .catch((err: unknown) => {
+            const msg = err instanceof Error ? err.message : "Image processing failed";
+            setAttachments((prev) =>
+              prev.map((a) => (a.id === localId ? { ...a, status: "failed", errorMessage: msg } : a))
+            );
+          })
+          .finally(() => {
+            URL.revokeObjectURL(previewUrl);
+          });
+        return;
+      }
+
       setAttachments((prev) => [
         ...prev,
         {
-          id: crypto.randomUUID(),
+          id: localId,
           name: file.name,
           size: file.size,
           type: file.type || "application/octet-stream",
-          data: base64Data,
+          status: "uploading",
         },
       ]);
-    };
-    reader.readAsDataURL(file);
-  }, []);
+
+      uploadChatFileApi(file, sessionId)
+        .then((res) => {
+          setAttachments((prev) =>
+            prev.map((a) =>
+              a.id === localId
+                ? { ...a, fileId: res.file_id, status: "ready", chunkCount: res.chunk_count }
+                : a
+            )
+          );
+        })
+        .catch((err: unknown) => {
+          const msg = err instanceof Error ? err.message : "Upload failed";
+          setAttachments((prev) =>
+            prev.map((a) => (a.id === localId ? { ...a, status: "failed", errorMessage: msg } : a))
+          );
+        });
+    },
+    [sessionId]
+  );
 
   const removeAttachment = useCallback((id: string) => {
-    setAttachments((prev) => prev.filter((a) => a.id !== id));
+    setAttachments((prev) => {
+      const target = prev.find((a) => a.id === id);
+      if (target?.fileId) {
+        void deleteUploadedFileApi(target.fileId).catch(() => {});
+      }
+      return prev.filter((a) => a.id !== id);
+    });
   }, []);
 
-  const sendMessage = useCallback(
-    async (content: string) => {
-      if (!content.trim() || isGeneratingRef.current) return;
-      isGeneratingRef.current = true;
-      setIsActive(true);
-      setIsGenerating(true);
-
-      const userMsg: Message = {
-        id: crypto.randomUUID(),
-        role: "user",
-        content,
-        attachments: attachments.length > 0 ? [...attachments] : undefined,
-      };
-
-      const assistantId = crypto.randomUUID();
-      const assistantMsg: Message = {
-        id: assistantId,
-        role: "assistant",
-        content: "",
-        thinkingContent: "",
-        isThinking: false,
-        isStreaming: true,
-        isSearching: settings.web_search ?? false,
-        sources: [],
-        thinkingDuration: 0,
-        provider: selectedProvider,
-        model: selectedModel,
-        createdAt: new Date().toISOString(),
-      };
-
-      const updatedHistory = [...messages, userMsg];
-      updateMessages(() => [...updatedHistory, assistantMsg]);
-      setAttachments([]);
-
+  const streamAssistantResponse = useCallback(
+    async (
+      historyMsgs: Message[],
+      assistantId: string,
+      opts: { attachedFileIds?: string[]; regenerateFromExisting?: boolean } = {}
+    ) => {
       try {
         abortControllerRef.current = new AbortController();
         const payload = {
@@ -183,11 +242,26 @@ export function useChat({
           max_tokens: settings.enable_thinking
             ? Math.max(settings.max_tokens || 4096, 4096)
             : settings.max_tokens,
+          num_ctx: settings.num_ctx ?? undefined,
           web_search: settings.web_search ?? false,
-          messages: updatedHistory.map((m) => ({
+          use_knowledge_base: settings.use_knowledge_base ?? false,
+          attached_file_ids: opts.attachedFileIds?.length ? opts.attachedFileIds : undefined,
+          regenerate_from_existing: opts.regenerateFromExisting ?? false,
+          messages: historyMsgs.map((m) => ({
             role: m.role,
             content: m.content,
-            attachments: m.attachments,
+            attachments: m.attachments?.map((a) => ({
+              id: a.id,
+              image_id: a.imageId || (a as { image_id?: string }).image_id,
+              name: a.name,
+              size: a.size,
+              type: a.type,
+              image_url: a.imageUrl || (a as { image_url?: string }).image_url,
+              width: a.width,
+              height: a.height,
+              estimated_vision_tokens: a.estimatedVisionTokens,
+              data: a.data,
+            })),
           })),
         };
 
@@ -333,6 +407,7 @@ export function useChat({
                       ? {
                           ...m,
                           tokenCount: parsed.completion_tokens,
+                          promptTokens: parsed.prompt_tokens ?? m.promptTokens,
                           thinkingTokens: parsed.thinking_tokens,
                           tokPerSec: parsed.tokens_per_sec,
                           ttftMs: parsed.ttft_ms,
@@ -411,16 +486,63 @@ export function useChat({
         );
       }
     },
-    [
-      messages,
-      attachments,
-      selectedProvider,
-      selectedModel,
-      sessionId,
-      settings,
-      updateMessages,
-      onSessionCreated,
-    ]
+    [selectedProvider, selectedModel, sessionId, settings, updateMessages, onSessionCreated]
+  );
+
+  const _createAssistantStub = useCallback(
+    (): Message => ({
+      id: crypto.randomUUID(),
+      role: "assistant",
+      content: "",
+      thinkingContent: "",
+      isThinking: false,
+      isStreaming: true,
+      isSearching: settings.web_search ?? false,
+      sources: [],
+      thinkingDuration: 0,
+      provider: selectedProvider,
+      model: selectedModel,
+      createdAt: new Date().toISOString(),
+    }),
+    [selectedProvider, selectedModel, settings.web_search]
+  );
+
+  const sendMessage = useCallback(
+    async (content: string) => {
+      if (!content.trim() || isGeneratingRef.current) return;
+      isGeneratingRef.current = true;
+      setIsActive(true);
+      setIsGenerating(true);
+
+      const readyFileIds = attachments.filter((a) => a.fileId).map((a) => a.fileId as string);
+      const userMsg: Message = {
+        id: crypto.randomUUID(),
+        role: "user",
+        content,
+        attachments: attachments.length > 0 ? [...attachments] : undefined,
+      };
+      const assistantMsg = _createAssistantStub();
+      const updatedHistory = [...messages, userMsg];
+      updateMessages(() => [...updatedHistory, assistantMsg]);
+      setAttachments([]);
+
+      await streamAssistantResponse(updatedHistory, assistantMsg.id, { attachedFileIds: readyFileIds });
+    },
+    [attachments, messages, _createAssistantStub, updateMessages, streamAssistantResponse]
+  );
+
+  const regenerateFromHistory = useCallback(
+    async (truncatedHistory: Message[]) => {
+      if (!truncatedHistory.length || isGeneratingRef.current) return;
+      isGeneratingRef.current = true;
+      setIsActive(true);
+      setIsGenerating(true);
+
+      const assistantMsg = _createAssistantStub();
+      updateMessages(() => [...truncatedHistory, assistantMsg]);
+      await streamAssistantResponse(truncatedHistory, assistantMsg.id, { regenerateFromExisting: true });
+    },
+    [_createAssistantStub, updateMessages, streamAssistantResponse]
   );
 
   const deleteMessage = useCallback(
@@ -464,6 +586,7 @@ export function useChat({
     updateSettings,
     stopGenerating,
     sendMessage,
+    regenerateFromHistory,
     deleteMessage,
     addAttachment,
     removeAttachment,

@@ -110,7 +110,15 @@ export function useModelHub(
       if (activeFilter === "all") return true;
       const lowerName = m.name.toLowerCase();
       const tags = (m.tags || []).map((t) => t.toLowerCase());
-      if (activeFilter === "fits_vram" || activeFilter === "small") {
+      if (activeFilter === "fits_vram") {
+        if (m.vram_tier) return m.vram_tier === "fits";
+        if (m.estimated_vram_gb !== undefined && m.estimated_vram_gb !== null) {
+          return m.estimated_vram_gb <= 4.0;
+        }
+        if (m.param_size_b !== undefined && m.param_size_b !== null) return m.param_size_b <= 4.0;
+        return false;
+      }
+      if (activeFilter === "small") {
         if (m.param_size_b !== undefined && m.param_size_b !== null) return m.param_size_b <= 4.0;
         if (m.total_params_formatted) {
           const match = m.total_params_formatted.match(/^([\d.]+)\s*B/i);

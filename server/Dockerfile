@@ -42,8 +42,8 @@ ENV PATH="/opt/venv/bin:$PATH"
 # Create dedicated non-root user and group
 RUN groupadd -r -g 10001 kultura && \
     useradd -r -u 10001 -g kultura -d /app -s /sbin/nologin kultura && \
-    mkdir -p /models && \
-    chown -R kultura:kultura /app /models /opt/venv
+    mkdir -p /models /app/uploads /data/uploads && \
+    chown -R kultura:kultura /app /models /data/uploads /opt/venv
 
 # Copy application source code
 COPY --chown=kultura:kultura . .

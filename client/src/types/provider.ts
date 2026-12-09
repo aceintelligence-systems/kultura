@@ -7,6 +7,22 @@ export interface ProviderStatus {
   active_model?: string | null;
   base_url: string;
   models_count: number;
+  provider_mode?: "docker_managed" | "external_bridge";
+  lifecycle_state?: "offline" | "starting" | "stopping" | "online" | "error";
+  boot_progress?: number;
+  boot_label?: string | null;
+  last_error?: string | null;
+  uptime_seconds?: number | null;
+}
+
+export interface ProviderLifecycleEvent {
+  provider: string;
+  stage: string;
+  progress: number;
+  label: string;
+  lifecycle_state: "offline" | "starting" | "stopping" | "online" | "error";
+  uptime_seconds?: number;
+  error?: string;
 }
 
 export interface ModelInfo {
@@ -17,6 +33,19 @@ export interface ModelInfo {
   format?: string;
   mmproj?: string | null;
   is_active: boolean;
+  supports_vision?: boolean;
+  context_length?: number | null;
+  active_context_length?: number | null;
+  architecture?: string | null;
+  parameter_size?: string | null;
+  quantization_level?: string | null;
+}
+
+export interface LoadedModelEntry {
+  provider: string;
+  model: string;
+  vram_mb: number;
+  loaded_at: number;
 }
 
 export interface VramStatus {
@@ -26,6 +55,7 @@ export interface VramStatus {
   utilization_pct: number;
   active_provider?: string | null;
   active_model?: string | null;
+  loaded_models?: LoadedModelEntry[];
 }
 
 export interface LoadLifecycleProgress {
@@ -33,6 +63,7 @@ export interface LoadLifecycleProgress {
   message: string;
   provider?: string;
   model?: string;
+  evicted?: string[];
 }
 
 export interface ComprehensiveHealthStatus {
@@ -42,4 +73,3 @@ export interface ComprehensiveHealthStatus {
   vram: VramStatus;
   providers: ProviderStatus[];
 }
-

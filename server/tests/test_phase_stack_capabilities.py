@@ -60,7 +60,7 @@ def test_rag_upload_query_and_rbac_isolation():
 
         transport = ASGITransport(app=app)
         async with AsyncClient(transport=transport, base_url="http://test") as client:
-            # User A uploads a document
+            # User A uploads a document (async background queue -> ready)
             content = b"Kultura uses a 10 Hz NVML Joule meter to measure real GPU wattage and electricity cost."
             res_up = await client.post(
                 "/api/rag/documents",
@@ -69,22 +69,34 @@ def test_rag_upload_query_and_rbac_isolation():
             )
             assert res_up.status_code == 200, res_up.text
             doc_id = res_up.json()["id"]
-            assert res_up.json()["chunk_count"] >= 1
 
-            # User A queries and finds the chunk
+            import asyncio as _aio
+            for _ in range(30):
+                st_res = await client.get(f"/api/rag/documents/{doc_id}/status", headers={"Authorization": f"Bearer {token_a}"})
+                assert st_res.status_code == 200
+                if st_res.json()["status"] == "ready":
+                    assert st_res.json()["chunk_count"] >= 1
+                    break
+                if st_res.json()["status"] == "failed":
+                    raise AssertionError(f"Ingestion failed: {st_res.json().get('error_message')}")
+                await _aio.sleep(0.1)
+            else:
+                raise AssertionError("Timed out waiting for async RAG document status=ready")
+
+            # User A searches via /api/rag/search and finds the chunk
             res_qa = await client.post(
-                "/api/rag/query",
+                "/api/rag/search",
                 json={"query": "NVML Joule meter wattage", "top_k": 3},
                 headers={"Authorization": f"Bearer {token_a}"},
             )
             assert res_qa.status_code == 200
             matches_a = res_qa.json()["matches"]
             assert len(matches_a) >= 1
-            assert "NVML Joule meter" in matches_a[0]["content"]
+            assert "NVML Joule meter" in matches_a[0]["chunk_text"]
 
             # User B queries and MUST NOT see User A's document
             res_qb = await client.post(
-                "/api/rag/query",
+                "/api/rag/search",
                 json={"query": "NVML Joule meter wattage", "top_k": 3},
                 headers={"Authorization": f"Bearer {token_b}"},
             )

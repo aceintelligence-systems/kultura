@@ -14,6 +14,11 @@ export interface HubModelSearchItem {
   last_modified?: string | null;
   description?: string | null;
   pipeline_tag?: string | null;
+  estimated_vram_gb?: number | null;
+  weights_format?: string | null;
+  vram_tier?: "fits" | "tight" | "exceeds" | null;
+  category?: string | null;
+  is_curated?: boolean;
 }
 
 export interface HubModelFile {
@@ -24,12 +29,14 @@ export interface HubModelFile {
   vram_estimate_mb: number;
   vram_fit: "fits" | "tight" | "too_large";
   download_url: string;
+  weights_format?: string | null;
 }
 
 export interface HubModelDetails {
   id: string;
   author: string;
   name: string;
+  weights_format?: string | null;
   files: HubModelFile[];
 }
 

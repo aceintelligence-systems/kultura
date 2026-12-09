@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState } from "react";
+import Link from "next/link";
 import { ArrowUpRight, Check, Copy } from "lucide-react";
 import { API_CAPABILITIES, ApiCapabilityItem } from "@/lib/landing-data";
 
@@ -12,7 +13,7 @@ const LANGUAGE_TABS: { key: LanguageKey; label: string }[] = [
   { key: "curl", label: "cURL" },
 ];
 
-export function LandingApis({ onOpenConsole }: { onOpenConsole: () => void }) {
+export function LandingApis({ consoleHref = "/login" }: { consoleHref?: string }) {
   const [selectedId, setSelectedId] = useState<string>(API_CAPABILITIES[0].id);
   const [language, setLanguage] = useState<LanguageKey>("python");
   const [copied, setCopied] = useState(false);
@@ -40,14 +41,13 @@ export function LandingApis({ onOpenConsole }: { onOpenConsole: () => void }) {
             Build anything with Kultura APIs
           </h2>
         </div>
-        <button
-          type="button"
-          onClick={onOpenConsole}
-          className="inline-flex w-fit items-center gap-2 rounded-full bg-[#1E2033] px-5 py-2.5 text-sm font-medium text-white transition-colors hover:bg-[#181920] cursor-pointer"
+        <Link
+          href={consoleHref}
+          className="inline-flex w-fit items-center gap-2 rounded-full bg-[#1E2033] px-5 py-2.5 text-sm font-medium text-white transition-colors hover:bg-[#181920]"
         >
           Get your API key & get started
           <ArrowUpRight className="h-4 w-4" />
-        </button>
+        </Link>
       </div>
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">

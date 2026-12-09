@@ -2,6 +2,9 @@ import type { Metadata } from "next";
 import { Newsreader, Inter, Geist_Mono } from "next/font/google";
 import "./globals.css";
 import { ThemeProvider } from "@/context/theme-context";
+import { AuthProvider } from "@/context/auth-context";
+import { AuthorizationProvider } from "@/context/authorization-context";
+import { InferenceSelectionProvider } from "@/context/inference-context";
 
 const newsreader = Newsreader({
   subsets: ["latin"],
@@ -33,7 +36,13 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
       className={`${newsreader.variable} ${inter.variable} ${geistMono.variable} light h-full`}
     >
       <body className="h-full antialiased selection:bg-[var(--accent-warm)]/15 selection:text-[var(--text-primary)]">
-        <ThemeProvider>{children}</ThemeProvider>
+        <ThemeProvider>
+          <AuthProvider>
+            <AuthorizationProvider>
+              <InferenceSelectionProvider>{children}</InferenceSelectionProvider>
+            </AuthorizationProvider>
+          </AuthProvider>
+        </ThemeProvider>
       </body>
     </html>
   );

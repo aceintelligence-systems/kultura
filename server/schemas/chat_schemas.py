@@ -8,6 +8,12 @@ class AttachmentInput(BaseModel):
     size: int
     type: str
     data: Optional[str] = None  # base64 data URI or raw base64 string
+    image_id: Optional[str] = None
+    image_url: Optional[str] = None
+    width: Optional[int] = None
+    height: Optional[int] = None
+    estimated_vision_tokens: Optional[int] = None
+    extracted_text: Optional[str] = None
 
 
 class ChatMessageInput(BaseModel):
@@ -36,7 +42,11 @@ class ChatCompletionRequest(BaseModel):
     temperature: Optional[float] = 0.7
     repeat_penalty: Optional[float] = 1.1
     max_tokens: Optional[int] = 1024
+    num_ctx: Optional[int] = Field(default=None, ge=512, le=262144)
     web_search: bool = False
+    use_knowledge_base: bool = False
+    attached_file_ids: Optional[List[str]] = None
+    regenerate_from_existing: bool = False
     stream: bool = True
 
 
@@ -88,3 +98,22 @@ class SessionResponse(BaseModel):
     created_at: str
     updated_at: str
     messages_count: int = 0
+
+
+class CompactSessionRequest(BaseModel):
+    provider: Optional[str] = None
+    model: Optional[str] = None
+    keep_recent: int = Field(default=2, ge=0, le=6)
+
+
+class CompactSessionResponse(BaseModel):
+    session_id: str
+    before_messages: int
+    after_messages: int
+    before_tokens: int
+    after_tokens: int
+    saved_tokens: int
+    method: str  # "llm" | "extractive"
+    summary: str
+    messages: List[MessageResponse]
+

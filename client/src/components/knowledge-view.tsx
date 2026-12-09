@@ -6,17 +6,19 @@ import {
   fetchRagDocumentsApi,
   uploadRagDocumentApi,
   deleteRagDocumentApi,
-  queryRagApi,
-  fetchRagStatusApi,
-  fetchAudioStatusApi,
-  fetchMcpStatusApi,
-  fetchMcpToolsApi,
   type RagDocument,
   type RagMatch,
-  type McpTool,
 } from "@/lib/api";
-import { KnowledgeStatusCards, type CapabilityStatus } from "./knowledge-status-cards";
+import {
+  fetchRagDocStatusApi,
+  fetchSidecarsHealthApi,
+  searchRagApi,
+  type SidecarsHealthResponse,
+} from "@/lib/sidecars-api";
+import { KnowledgeStatusCards } from "./knowledge-status-cards";
 import { KnowledgeRagPanels } from "./knowledge-rag-panels";
+
+const PENDING_STATES = new Set(["queued", "parsing", "chunking", "embedding"]);
 
 export function KnowledgeView() {
   const [docs, setDocs] = useState<RagDocument[]>([]);
@@ -25,25 +27,21 @@ export function KnowledgeView() {
   const [error, setError] = useState<string | null>(null);
   const [queryText, setQueryText] = useState("");
   const [matches, setMatches] = useState<RagMatch[]>([]);
+  const [searchLatencyMs, setSearchLatencyMs] = useState<number | null>(null);
   const [querying, setQuerying] = useState(false);
-  const [mcpTools, setMcpTools] = useState<McpTool[]>([]);
-  const [status, setStatus] = useState<CapabilityStatus>({});
+  const [sidecars, setSidecars] = useState<SidecarsHealthResponse | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
 
   const loadAll = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const [docsRes, ragSt, audioSt, mcpSt, tools] = await Promise.all([
+      const [docsRes, sidecarRes] = await Promise.all([
         fetchRagDocumentsApi(),
-        fetchRagStatusApi(),
-        fetchAudioStatusApi(),
-        fetchMcpStatusApi(),
-        fetchMcpToolsApi(),
+        fetchSidecarsHealthApi(),
       ]);
       setDocs(docsRes);
-      setStatus({ rag: ragSt, audio: audioSt, mcp: mcpSt });
-      setMcpTools(tools);
+      setSidecars(sidecarRes);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Failed to load capabilities");
     } finally {
@@ -55,12 +53,27 @@ export function KnowledgeView() {
     loadAll();
   }, [loadAll]);
 
+  // Poll any queued/parsing/chunking/embedding documents until settled
+  useEffect(() => {
+    const activeIds = docs.filter((d) => PENDING_STATES.has(d.status || "")).map((d) => d.id);
+    if (!activeIds.length) return;
+    const timer = setInterval(async () => {
+      try {
+        const updates = await Promise.all(activeIds.map((id) => fetchRagDocStatusApi(id)));
+        setDocs((prev) =>
+          prev.map((d) => updates.find((u) => u.id === d.id) || d)
+        );
+      } catch {}
+    }, 650);
+    return () => clearInterval(timer);
+  }, [docs]);
+
   const handleUpload = async (file: File) => {
     setUploading(true);
     setError(null);
     try {
-      await uploadRagDocumentApi(file);
-      await loadAll();
+      const queuedDoc = await uploadRagDocumentApi(file);
+      setDocs((prev) => [queuedDoc, ...prev.filter((d) => d.id !== queuedDoc.id)]);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Upload failed");
     } finally {
@@ -84,13 +97,17 @@ export function KnowledgeView() {
     setQuerying(true);
     setError(null);
     try {
-      setMatches(await queryRagApi(queryText.trim(), 4));
+      const res = await searchRagApi(queryText.trim(), 4);
+      setMatches(res.matches);
+      setSearchLatencyMs(res.latency_ms);
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Query failed");
+      setError(e instanceof Error ? e.message : "Search failed");
     } finally {
       setQuerying(false);
     }
   };
+
+  const mcpTools = sidecars?.mcp?.tools || [];
 
   return (
     <div className="flex-1 h-full overflow-y-auto px-6 py-8 bg-[var(--bg-canvas)] text-[var(--text-primary)]">
@@ -119,7 +136,7 @@ export function KnowledgeView() {
           </div>
         )}
 
-        <KnowledgeStatusCards status={status} mcpToolsCount={mcpTools.length} />
+        <KnowledgeStatusCards sidecars={sidecars} mcpToolsCount={mcpTools.length} />
 
         <KnowledgeRagPanels
           docs={docs}
@@ -132,6 +149,7 @@ export function KnowledgeView() {
           querying={querying}
           onQuerySubmit={handleQuery}
           matches={matches}
+          searchLatencyMs={searchLatencyMs}
           mcpTools={mcpTools}
         />
       </div>

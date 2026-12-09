@@ -1,16 +1,17 @@
 "use client";
 
 import React, { useState } from "react";
+import Link from "next/link";
 import { ArrowUpRight, Check, Copy, Terminal } from "lucide-react";
 import { DEPLOY_COMMANDS } from "@/lib/landing-data";
 
 type DeployMode = "compose" | "standalone";
 
 export function LandingDeploy({
-  onOpenConsole,
+  consoleHref = "/login",
   consoleLabel = "Open Console",
 }: {
-  onOpenConsole: () => void;
+  consoleHref?: string;
   consoleLabel?: string;
 }) {
   const [mode, setMode] = useState<DeployMode>("compose");
@@ -160,14 +161,13 @@ export function LandingDeploy({
             <a href="#architecture" className="hover:text-[#181920]">
               Architecture
             </a>
-            <button
-              type="button"
-              onClick={onOpenConsole}
-              className="inline-flex items-center gap-1 rounded-full bg-[#1E2033] px-4 py-1.5 text-white hover:bg-[#181920] cursor-pointer"
+            <Link
+              href={consoleHref}
+              className="inline-flex items-center gap-1 rounded-full bg-[#1E2033] px-4 py-1.5 text-white hover:bg-[#181920]"
             >
               {consoleLabel}
               <ArrowUpRight className="h-3.5 w-3.5" />
-            </button>
+            </Link>
           </div>
         </div>
       </footer>

@@ -2,16 +2,24 @@
 
 import { useState, useEffect, useCallback } from "react";
 import { useChat } from "@/hooks/use-chat";
+import { useSessionCompact } from "@/hooks/use-session-compact";
 import type { User } from "@/types/auth";
 import type { ChatSession, Message } from "@/types/chat";
 import { fetchSessions, fetchSessionMessages, deleteSessionApi, subscribeToDownloadsStream } from "@/lib/api";
+import { editPromptBranchApi } from "@/lib/session-edit-api";
+import { useInferenceSelection } from "@/context/inference-context";
 
 export function useWorkspaceSessions(user: User | null) {
   const [sessions, setSessions] = useState<ChatSession[]>([]);
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
-  const [selectedProvider, setSelectedProvider] = useState("ollama");
-  const [selectedModel, setSelectedModel] = useState("qwen3.5:4b");
-  const [isModelReady, setIsModelReady] = useState(false);
+  const {
+    selectedProvider,
+    setSelectedProvider,
+    selectedModel,
+    setSelectedModel,
+    isModelReady,
+    setIsModelReady,
+  } = useInferenceSelection();
   const [activeDownloadsCount, setActiveDownloadsCount] = useState(0);
   const [modelRefreshKey, setModelRefreshKey] = useState(0);
 
@@ -53,7 +61,14 @@ export function useWorkspaceSessions(user: User | null) {
     else setSessions([]);
   }, [user, loadRemoteSessions]);
 
-  const { loadMessages, resetChat } = chat;
+  const { loadMessages, resetChat, regenerateFromHistory } = chat;
+  const compact = useSessionCompact({
+    activeSessionId,
+    selectedProvider,
+    selectedModel,
+    messages: chat.messages,
+    loadMessages,
+  });
 
   useEffect(() => {
     async function init() {
@@ -107,6 +122,36 @@ export function useWorkspaceSessions(user: User | null) {
     if (activeSessionId === id) resetToNewChat();
   };
 
+  const editPromptAndRegenerate = useCallback(
+    async (
+      messageId: string,
+      newContent: string,
+      updatedAttachments?: import("@/types/chat").FileAttachment[]
+    ) => {
+      const idx = chat.messages.findIndex((m) => m.id === messageId);
+      if (idx === -1) return;
+      const target = chat.messages[idx];
+      const finalAttachments =
+        updatedAttachments !== undefined ? updatedAttachments : target.attachments;
+      let branchMsgs: Message[];
+      if (activeSessionId) {
+        branchMsgs = await editPromptBranchApi(
+          activeSessionId,
+          messageId,
+          newContent,
+          finalAttachments
+        );
+      } else {
+        branchMsgs = [
+          ...chat.messages.slice(0, idx),
+          { ...target, content: newContent, attachments: finalAttachments },
+        ];
+      }
+      await regenerateFromHistory(branchMsgs);
+    },
+    [activeSessionId, chat.messages, regenerateFromHistory]
+  );
+
   return {
     sessions,
     activeSessionId,
@@ -122,6 +167,8 @@ export function useWorkspaceSessions(user: User | null) {
     openSession,
     resetToNewChat,
     handleDeleteSession,
+    editPromptAndRegenerate,
     chat,
+    ...compact,
   };
 }

@@ -31,7 +31,7 @@ class EmbeddingsRequest(BaseModel):
 
 @app.get("/health")
 def health():
-    return {"status": "ok", "service": "kultura-embeddings", "model": MODEL_NAME}
+    return {"status": "ok", "service": "kultura-embeddings", "model": MODEL_NAME, "dimension": 384}
 
 
 @app.post("/v1/embeddings")

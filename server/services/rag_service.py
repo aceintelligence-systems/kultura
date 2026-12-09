@@ -1,27 +1,29 @@
 """
 RAG Knowledge Base Service
-Integrates ParseCrate (Docling) + EmbedCrate (HF TEI) + PostgreSQL chunk storage
-with strict per-user RBAC isolation and deterministic local fallbacks.
+Integrates Docling + batched HF TEI Embeddings (with backoff retries) + PostgreSQL storage,
+strict DB-level multi-tenant isolation, hybrid dense+keyword RRF search, and atomic cleanup.
 """
 
+import asyncio
 import hashlib
 import logging
 import math
+import re
+import time
 import uuid
 from typing import Optional
 import httpx
-from sqlalchemy import select, delete
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config import settings
-from models import KnowledgeDocumentModel, KnowledgeChunkModel
+from models import KnowledgeChunkModel, KnowledgeDocumentModel
+from services.file_parser import PageText
+from services.rag_validation import chunk_structured_pages, delete_tenant_doc_storage
 
 logger = logging.getLogger("kultura.rag")
-
-PLAIN_TEXT_EXTENSIONS = {
-    ".txt", ".md", ".markdown", ".csv", ".json", ".yaml", ".yml",
-    ".py", ".ts", ".tsx", ".js", ".jsx", ".html", ".css", ".sql", ".sh", ".log"
-}
+EMBED_BATCH_SIZE = 32
+EMBED_RETRY_DELAYS = (0.4, 0.8, 1.6)
 
 
 async def _resolve_endpoint(primary: str, fallback: str, health_path: str = "/health") -> Optional[str]:
@@ -37,16 +39,12 @@ async def _resolve_endpoint(primary: str, fallback: str, health_path: str = "/he
 
 
 def chunk_text(text: str, chunk_size: int = 800, overlap: int = 120) -> list[str]:
-    """Split text into overlapping character chunks preserving word boundaries where possible."""
     cleaned = " ".join(text.split())
     if not cleaned:
         return []
     if len(cleaned) <= chunk_size:
         return [cleaned]
-
-    chunks: list[str] = []
-    start = 0
-    step = max(1, chunk_size - overlap)
+    chunks, start, step = [], 0, max(1, chunk_size - overlap)
     while start < len(cleaned):
         end = min(len(cleaned), start + chunk_size)
         chunks.append(cleaned[start:end].strip())
@@ -57,16 +55,14 @@ def chunk_text(text: str, chunk_size: int = 800, overlap: int = 120) -> list[str
 
 
 def _local_fallback_embedding(text: str, dim: int = 128) -> list[float]:
-    """Deterministic L2-normalized feature-hash vector when EmbedCrate sidecar is offline."""
     vec = [0.0] * dim
-    tokens = text.lower().split()
+    tokens = re.findall(r"[a-z0-9_]+", text.lower())
     if not tokens:
         return vec
     for tok in tokens:
         digest = hashlib.blake2b(tok.encode("utf-8"), digest_size=8).digest()
         idx = int.from_bytes(digest[:4], "big") % dim
-        sign = 1.0 if (digest[4] & 1) == 0 else -1.0
-        vec[idx] += sign
+        vec[idx] += 1.0 if (digest[4] & 1) == 0 else -1.0
     norm = math.sqrt(sum(v * v for v in vec)) or 1.0
     return [round(v / norm, 6) for v in vec]
 
@@ -75,187 +71,194 @@ def cosine_similarity(a: list[float], b: list[float]) -> float:
     if not a or not b or len(a) != len(b):
         return 0.0
     dot = sum(x * y for x, y in zip(a, b))
-    norm_a = math.sqrt(sum(x * x for x in a))
-    norm_b = math.sqrt(sum(y * y for y in b))
-    if norm_a == 0.0 or norm_b == 0.0:
+    na, nb = math.sqrt(sum(x * x for x in a)), math.sqrt(sum(y * y for y in b))
+    return (dot / (na * nb)) if (na > 0.0 and nb > 0.0) else 0.0
+
+
+def _bm25_keyword_score(query_tokens: set[str], content: str) -> float:
+    if not query_tokens or not content:
         return 0.0
-    return dot / (norm_a * norm_b)
+    doc_tokens = re.findall(r"[a-z0-9_]+", content.lower())
+    if not doc_tokens:
+        return 0.0
+    tf_counts: dict[str, int] = {}
+    for t in doc_tokens:
+        if t in query_tokens:
+            tf_counts[t] = tf_counts.get(t, 0) + 1
+    if not tf_counts:
+        return 0.0
+    k1, b = 1.2, 0.75
+    dl_ratio = len(doc_tokens) / 220.0
+    score = 0.0
+    for term, tf in tf_counts.items():
+        score += (tf * (k1 + 1.0)) / (tf + k1 * (1.0 - b + b * dl_ratio))
+    return min(1.0, score / max(1.0, len(query_tokens) * 1.4))
 
 
 class RagService:
-    """Handles document parsing, embedding, storage, and semantic retrieval."""
-
     async def get_status(self) -> dict:
-        emb_url = await _resolve_endpoint(settings.EMBEDDINGS_BASE_URL, settings.LOCAL_EMBEDDINGS_URL, "/health")
-        doc_url = await _resolve_endpoint(settings.DOCLING_BASE_URL, settings.LOCAL_DOCLING_URL, "/health")
+        emb_url, doc_url = await asyncio.gather(
+            _resolve_endpoint(settings.EMBEDDINGS_BASE_URL, settings.LOCAL_EMBEDDINGS_URL, "/health"),
+            _resolve_endpoint(settings.DOCLING_BASE_URL, settings.LOCAL_DOCLING_URL, "/health"),
+        )
         return {
-            "embeddings": {
-                "provider": "tei-embeddings",
-                "available": emb_url is not None,
-                "endpoint": emb_url,
-                "fallback_active": emb_url is None,
-            },
-            "parser": {
-                "provider": "docling",
-                "available": doc_url is not None,
-                "endpoint": doc_url,
-                "native_text_supported": True,
-            },
+            "embeddings": {"provider": "tei-embeddings", "available": emb_url is not None, "endpoint": emb_url, "fallback_active": emb_url is None},
+            "parser": {"provider": "docling", "available": doc_url is not None, "endpoint": doc_url, "native_text_supported": True},
         }
 
-    async def parse_document(self, file_bytes: bytes, filename: str) -> tuple[str, str]:
-        """Parse document bytes to text. Uses Docling when available, or native UTF-8 for plain text."""
-        lower = filename.lower()
-        docling_url = await _resolve_endpoint(settings.DOCLING_BASE_URL, settings.LOCAL_DOCLING_URL, "/health")
-        if docling_url:
+    async def parse_document_pages(self, file_bytes: bytes, filename: str) -> tuple[list[PageText], str]:
+        from pathlib import Path
+        from services.file_parser import extract_pages_standalone
+
+        ext = Path(filename or "").suffix.lower() or ".txt"
+        if ext in (".pdf", ".docx"):
+            docling_url = await _resolve_endpoint(settings.DOCLING_BASE_URL, settings.LOCAL_DOCLING_URL, "/health")
+            if docling_url:
+                try:
+                    async with httpx.AsyncClient(timeout=120.0) as client:
+                        res = await client.post(f"{docling_url}/v1alpha/convert/file", files={"files": (filename, file_bytes, "application/octet-stream")})
+                        if res.status_code == 200:
+                            data = res.json()
+                            md = data.get("document", {}).get("md_content") or data.get("text") or ""
+                            if md.strip():
+                                return [PageText(page_number=1, text=md)], "docling"
+                except Exception as e:
+                    logger.warning(f"Docling parse fallback for {filename}: {e}")
+        return extract_pages_standalone(file_bytes, ext if ext in (".pdf", ".json", ".docx") else ".txt")
+
+    async def _embed_batch_with_retry(self, client: httpx.AsyncClient, emb_url: str, batch: list[str]) -> list[list[float]]:
+        last_exc: Optional[Exception] = None
+        for attempt, delay in enumerate(EMBED_RETRY_DELAYS, start=1):
             try:
-                async with httpx.AsyncClient(timeout=120.0) as client:
-                    files = {"files": (filename, file_bytes, "application/octet-stream")}
-                    res = await client.post(f"{docling_url}/v1alpha/convert/file", files=files)
-                    if res.status_code == 200:
-                        data = res.json()
-                        md = data.get("document", {}).get("md_content") or data.get("text") or ""
-                        if md.strip():
-                            return md, "docling"
-            except Exception as e:
-                logger.warning(f"Docling parse fallback for {filename}: {e}")
-
-        if any(lower.endswith(ext) for ext in PLAIN_TEXT_EXTENSIONS):
-            return file_bytes.decode("utf-8", errors="replace"), "native"
-
-        raise RuntimeError(
-            f"Unsupported binary document '{filename}' without Docling running. "
-            "Start Docling with: docker compose --profile rag up -d"
-        )
+                res = await client.post(f"{emb_url}/v1/embeddings", json={"input": batch, "model": "BAAI/bge-small-en-v1.5"})
+                if res.status_code == 200:
+                    items = res.json().get("data", [])
+                    if len(items) == len(batch):
+                        return [item["embedding"] for item in sorted(items, key=lambda x: x.get("index", 0))]
+                last_exc = RuntimeError(f"TEI HTTP {res.status_code}")
+            except Exception as exc:
+                last_exc = exc
+            if attempt < len(EMBED_RETRY_DELAYS):
+                await asyncio.sleep(delay)
+        raise RuntimeError(f"HF TEI embeddings failed after retries: {last_exc}")
 
     async def embed_texts(self, texts: list[str]) -> tuple[list[list[float]], str]:
-        """Generate embeddings via EmbedCrate (TEI), falling back to local feature hashing."""
+        if not texts:
+            return [], "kultura-local-bow-128"
         emb_url = await _resolve_endpoint(settings.EMBEDDINGS_BASE_URL, settings.LOCAL_EMBEDDINGS_URL, "/health")
         if emb_url:
-            try:
-                async with httpx.AsyncClient(timeout=60.0) as client:
-                    res = await client.post(
-                        f"{emb_url}/v1/embeddings",
-                        json={"input": texts, "model": "BAAI/bge-small-en-v1.5"},
-                    )
-                    if res.status_code == 200:
-                        items = res.json().get("data", [])
-                        if len(items) == len(texts):
-                            vectors = [item["embedding"] for item in sorted(items, key=lambda x: x.get("index", 0))]
-                            return vectors, "BAAI/bge-small-en-v1.5"
-            except Exception as e:
-                logger.warning(f"Embeddings sidecar fallback: {e}")
-
+            vectors: list[list[float]] = []
+            async with httpx.AsyncClient(timeout=30.0) as client:
+                for start in range(0, len(texts), EMBED_BATCH_SIZE):
+                    batch = texts[start : start + EMBED_BATCH_SIZE]
+                    vectors.extend(await self._embed_batch_with_retry(client, emb_url, batch))
+            return vectors, "BAAI/bge-small-en-v1.5"
         return [_local_fallback_embedding(t) for t in texts], "kultura-local-bow-128"
 
     async def ingest_document(
-        self,
-        db: AsyncSession,
-        user_id: str,
-        filename: str,
-        content_type: str,
-        file_bytes: bytes,
+        self, db: AsyncSession, user_id: str, filename: str, content_type: str, file_bytes: bytes,
+        session_id: Optional[str] = None, file_path: Optional[str] = None, doc_id: Optional[str] = None, content_sha256: Optional[str] = None,
     ) -> KnowledgeDocumentModel:
-        text, parser_used = await self.parse_document(file_bytes, filename)
-        chunks = chunk_text(text)
-        if not chunks:
+        target_id = doc_id or f"doc_{uuid.uuid4().hex[:12]}"
+        pages, parser_used = await self.parse_document_pages(file_bytes, filename)
+        chunks_meta = chunk_structured_pages(pages, target_chars=2048, overlap_chars=256)
+        if not chunks_meta:
             raise ValueError("Document contained no extractable text.")
-
-        vectors, emb_model = await self.embed_texts(chunks)
-
-        doc_id = f"doc_{uuid.uuid4().hex[:12]}"
+        vectors, emb_model = await self.embed_texts([c["content"] for c in chunks_meta])
         doc = KnowledgeDocumentModel(
-            id=doc_id,
-            user_id=user_id,
-            filename=filename,
-            content_type=content_type or "text/plain",
-            char_count=len(text),
-            chunk_count=len(chunks),
-            parser_used=parser_used,
+            id=target_id, user_id=user_id, session_id=session_id, filename=filename,
+            content_type=content_type or "text/plain", content_sha256=content_sha256,
+            status="ready", file_path=file_path, char_count=sum(len(p.text) for p in pages),
+            chunk_count=len(chunks_meta), parser_used=parser_used,
         )
         db.add(doc)
-
-        for idx, (chunk_str, vec) in enumerate(zip(chunks, vectors)):
-            db.add(
-                KnowledgeChunkModel(
-                    id=f"chk_{uuid.uuid4().hex[:12]}",
-                    document_id=doc_id,
-                    user_id=user_id,
-                    chunk_index=idx,
-                    content=chunk_str,
-                    embedding=vec,
-                    embedding_model=emb_model,
-                )
-            )
-
+        for item, vec in zip(chunks_meta, vectors):
+            db.add(KnowledgeChunkModel(
+                id=f"chk_{uuid.uuid4().hex[:12]}", document_id=target_id, user_id=user_id, session_id=session_id,
+                chunk_index=item["chunk_index"], page_number=item.get("page_number"),
+                section_heading=item.get("section_heading"), content=item["content"], embedding=vec, embedding_model=emb_model,
+            ))
         await db.commit()
         await db.refresh(doc)
         return doc
 
-    async def list_documents(self, db: AsyncSession, user_id: str) -> list[KnowledgeDocumentModel]:
-        stmt = (
-            select(KnowledgeDocumentModel)
-            .where(KnowledgeDocumentModel.user_id == user_id)
-            .order_by(KnowledgeDocumentModel.created_at.desc())
-        )
-        res = await db.execute(stmt)
-        return list(res.scalars().all())
+    async def list_documents(self, db: AsyncSession, user_id: str, session_id: Optional[str] = None) -> list[KnowledgeDocumentModel]:
+        stmt = select(KnowledgeDocumentModel).where(KnowledgeDocumentModel.user_id == user_id)
+        if session_id:
+            stmt = stmt.where(KnowledgeDocumentModel.session_id == session_id)
+        return list((await db.execute(stmt.order_by(KnowledgeDocumentModel.created_at.desc()))).scalars().all())
 
     async def delete_document(self, db: AsyncSession, doc_id: str, user_id: str) -> bool:
-        stmt = select(KnowledgeDocumentModel).where(KnowledgeDocumentModel.id == doc_id)
-        res = await db.execute(stmt)
-        doc = res.scalar_one_or_none()
+        doc = await db.get(KnowledgeDocumentModel, doc_id)
         if not doc:
             return False
         if doc.user_id != user_id:
             raise PermissionError("Cannot delete another user's knowledge document.")
-        await db.execute(delete(KnowledgeDocumentModel).where(KnowledgeDocumentModel.id == doc_id))
+        raw_path = doc.file_path
+        await db.execute(delete(KnowledgeChunkModel).where(KnowledgeChunkModel.document_id == doc_id, KnowledgeChunkModel.user_id == user_id))
+        await db.execute(delete(KnowledgeDocumentModel).where(KnowledgeDocumentModel.id == doc_id, KnowledgeDocumentModel.user_id == user_id))
         await db.commit()
+        delete_tenant_doc_storage(raw_path, user_id, doc_id)
         return True
 
     async def query_documents(
-        self,
-        db: AsyncSession,
-        user_id: str,
-        query: str,
-        top_k: int = 4,
-        document_id: Optional[str] = None,
+        self, db: AsyncSession, user_id: str, query: str, top_k: int = 4,
+        document_id: Optional[str] = None, document_ids: Optional[list[str]] = None,
+        session_id: Optional[str] = None, min_score: float = 0.08,
     ) -> list[dict]:
-        query_vecs, query_model = await self.embed_texts([query])
+        t0 = time.perf_counter()
+        query_vecs, _ = await self.embed_texts([query])
         query_vec = query_vecs[0]
+        q_tokens = set(re.findall(r"[a-z0-9_]+", query.lower()))
 
         stmt = (
             select(KnowledgeChunkModel, KnowledgeDocumentModel.filename)
             .join(KnowledgeDocumentModel, KnowledgeChunkModel.document_id == KnowledgeDocumentModel.id)
-            .where(KnowledgeChunkModel.user_id == user_id)
+            .where(KnowledgeChunkModel.user_id == user_id, KnowledgeDocumentModel.status == "ready")
         )
         if document_id:
             stmt = stmt.where(KnowledgeChunkModel.document_id == document_id)
+        elif document_ids:
+            stmt = stmt.where(KnowledgeChunkModel.document_id.in_(document_ids))
+        elif session_id:
+            stmt = stmt.where(KnowledgeChunkModel.session_id == session_id)
 
-        res = await db.execute(stmt)
-        rows = res.all()
-
-        scored: list[dict] = []
+        rows = (await db.execute(stmt)).all()
+        candidates: list[dict] = []
         for chunk, filename in rows:
-            # If chunk was embedded with a different dimension, compute compatible local score
-            if len(chunk.embedding) != len(query_vec):
-                q_vec_compat = _local_fallback_embedding(query)
-                c_vec_compat = _local_fallback_embedding(chunk.content)
-                score = cosine_similarity(q_vec_compat, c_vec_compat)
-            else:
-                score = cosine_similarity(query_vec, chunk.embedding)
-
-            scored.append({
-                "chunk_id": chunk.id,
-                "document_id": chunk.document_id,
-                "filename": filename,
-                "chunk_index": chunk.chunk_index,
-                "content": chunk.content,
-                "score": round(float(score), 4),
-                "embedding_model": chunk.embedding_model,
+            dense = (
+                cosine_similarity(_local_fallback_embedding(query), _local_fallback_embedding(chunk.content))
+                if len(chunk.embedding) != len(query_vec)
+                else cosine_similarity(query_vec, chunk.embedding)
+            )
+            kw = _bm25_keyword_score(q_tokens, chunk.content)
+            candidates.append({
+                "chunk_id": chunk.id, "document_id": chunk.document_id, "filename": filename,
+                "chunk_index": chunk.chunk_index, "page_number": chunk.page_number,
+                "section_heading": chunk.section_heading, "chunk_text": chunk.content, "content": chunk.content,
+                "dense": max(0.0, float(dense)), "kw": float(kw), "embedding_model": chunk.embedding_model,
             })
 
-        scored.sort(key=lambda x: x["score"], reverse=True)
+        # Reciprocal Rank Fusion (RRF) across dense vector rank + BM25 rank
+        dense_ranked = sorted(range(len(candidates)), key=lambda i: candidates[i]["dense"], reverse=True)
+        kw_ranked = sorted(range(len(candidates)), key=lambda i: candidates[i]["kw"], reverse=True)
+        d_rank = {idx: r + 1 for r, idx in enumerate(dense_ranked)}
+        k_rank = {idx: r + 1 for r, idx in enumerate(kw_ranked)}
+
+        latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+        scored: list[dict] = []
+        for i, item in enumerate(candidates):
+            rrf = (1.0 / (60 + d_rank[i])) + (1.0 / (60 + k_rank[i]))
+            sim = round(max(item["dense"], (0.65 * item["dense"]) + (0.35 * item["kw"])), 4)
+            if sim < min_score and item["kw"] <= 0.0:
+                continue
+            item["similarity_score"] = sim
+            item["score"] = sim
+            item["rrf_score"] = round(rrf, 6)
+            item["latency_ms"] = latency_ms
+            scored.append(item)
+
+        scored.sort(key=lambda x: (x["rrf_score"], x["similarity_score"]), reverse=True)
         return scored[:top_k]
 
 

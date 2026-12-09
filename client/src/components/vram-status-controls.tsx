@@ -53,9 +53,21 @@ export function ModelLoadStatus({
 
   if (isVramLoaded) {
     return (
-      <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium text-emerald-500 bg-emerald-500/10 border border-emerald-500/25">
-        <IconCheck className="w-3 h-3 text-emerald-500" />
-        <span>Ready in VRAM</span>
+      <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium text-emerald-700 bg-emerald-500/10 border border-emerald-500/25">
+          <IconCheck className="w-3 h-3 text-emerald-600" />
+          <span>Active in VRAM</span>
+        </div>
+        {canLoadModels && selectedModel && !isProviderOffline && (
+          <button
+            type="button"
+            onClick={onLoadModel}
+            title="Reload weights in VRAM"
+            className="px-2.5 py-1.5 rounded-full text-[11px] font-medium border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] transition cursor-pointer"
+          >
+            Reload
+          </button>
+        )}
       </div>
     );
   }
@@ -67,10 +79,10 @@ export function ModelLoadStatus({
         disabled={!selectedModel || isProviderOffline}
         title={
           isProviderOffline
-            ? "Provider is offline | start the provider application or container first"
+            ? "Provider is offline | turn ON the provider switch first"
             : !selectedModel
             ? "Select a model first"
-            : "Load model into GPU VRAM (Auto-evicts previous models)"
+            : "Load model into GPU VRAM (co-resides when VRAM permits, LRU evicts only if full)"
         }
         className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-medium bg-[var(--accent-primary)] text-[var(--accent-primary-fg)] hover:opacity-90 transition-opacity disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
       >

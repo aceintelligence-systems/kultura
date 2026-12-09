@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Globe, ChevronDown, ExternalLink } from "lucide-react";
+import { Globe, ChevronDown, ExternalLink, FileText } from "lucide-react";
 import type { WebSource } from "@/types/chat";
 
 export function SourcesStrip({ sources }: { sources: WebSource[] }) {
@@ -16,7 +16,7 @@ export function SourcesStrip({ sources }: { sources: WebSource[] }) {
       >
         <div className="flex items-center gap-1.5 text-xs font-medium text-[var(--text-secondary)]">
           <Globe size={13} className="text-[var(--accent-warm)]" />
-          <span>Grounding Sources</span>
+          <span>Cited Sources</span>
           <span className="px-1.5 py-0.5 rounded-full bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[10px] text-[var(--text-muted)] font-mono">
             {sources.length}
           </span>
@@ -32,29 +32,46 @@ export function SourcesStrip({ sources }: { sources: WebSource[] }) {
 
       {isExpanded && (
         <div className="flex flex-wrap gap-2 pt-2.5 mt-2 border-t border-[var(--border-subtle)]">
-          {sources.map((src) => (
-            <a
-              key={src.index}
-              href={src.url}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[var(--bg-elevated)] hover:border-[var(--border-strong)] border border-[var(--border-subtle)] text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition group max-w-[280px]"
-              title={`${src.title}\n\n${src.snippet}`}
-            >
-              <span className="font-mono text-[10px] text-[var(--accent-warm)] font-medium shrink-0">[{src.index}]</span>
-              <img
-                src={`https://www.google.com/s2/favicons?domain=${src.domain}&sz=16`}
-                alt=""
-                className="w-3.5 h-3.5 rounded-xs shrink-0"
-                onError={(e) => {
-                  (e.target as HTMLElement).style.display = "none";
-                }}
-              />
-              <span className="truncate text-[11px] group-hover:underline">{src.title || src.domain}</span>
-              <span className="text-[10px] text-[var(--text-muted)] shrink-0">· {src.domain}</span>
-              <ExternalLink size={10} className="text-[var(--text-muted)] group-hover:text-[var(--text-primary)] shrink-0 ml-auto" />
-            </a>
-          ))}
+          {sources.map((src) => {
+            const isDoc = src.type === "document" || src.url?.startsWith("#rag");
+            if (isDoc) {
+              return (
+                <span
+                  key={`${src.index}-${src.title}-${src.domain}`}
+                  className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-xs text-[var(--text-secondary)] max-w-[280px]"
+                  title={`${src.title}\n\n${src.snippet}`}
+                >
+                  <span className="font-mono text-[10px] text-[var(--accent-warm)] font-medium shrink-0">[{src.index}]</span>
+                  <FileText size={12} className="text-[var(--accent-warm)] shrink-0" />
+                  <span className="truncate text-[11px] font-medium text-[var(--text-primary)]">{src.title}</span>
+                  <span className="text-[10px] font-mono text-[var(--text-muted)] shrink-0">· {src.domain}</span>
+                </span>
+              );
+            }
+            return (
+              <a
+                key={`${src.index}-${src.url}`}
+                href={src.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[var(--bg-elevated)] hover:border-[var(--border-strong)] border border-[var(--border-subtle)] text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition group max-w-[280px]"
+                title={`${src.title}\n\n${src.snippet}`}
+              >
+                <span className="font-mono text-[10px] text-[var(--accent-warm)] font-medium shrink-0">[{src.index}]</span>
+                <img
+                  src={`https://www.google.com/s2/favicons?domain=${src.domain}&sz=16`}
+                  alt=""
+                  className="w-3.5 h-3.5 rounded-xs shrink-0"
+                  onError={(e) => {
+                    (e.target as HTMLElement).style.display = "none";
+                  }}
+                />
+                <span className="truncate text-[11px] group-hover:underline">{src.title || src.domain}</span>
+                <span className="text-[10px] text-[var(--text-muted)] shrink-0">· {src.domain}</span>
+                <ExternalLink size={10} className="text-[var(--text-muted)] group-hover:text-[var(--text-primary)] shrink-0 ml-auto" />
+              </a>
+            );
+          })}
         </div>
       )}
     </div>

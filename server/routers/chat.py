@@ -66,6 +66,8 @@ async def chat_completions(
 
     # 1. Resolve or create chat session
     session_id = request.session_id or request.conversation_id
+    prev_provider: Optional[str] = None
+    prev_model: Optional[str] = None
     if not session_id:
         new_session = SessionModel(
             user_id=current_user.id,
@@ -78,7 +80,6 @@ async def chat_completions(
         await db.refresh(new_session)
         session_id = new_session.id
     else:
-        # Check session exists or create
         sess = await db.get(SessionModel, session_id)
         if not sess:
             new_session = SessionModel(
@@ -93,23 +94,35 @@ async def chat_completions(
         else:
             if sess.user_id != current_user.id and current_user.role != "admin":
                 raise HTTPException(status_code=403, detail="Access denied to this session")
-            # Update session's last used provider and model
+            prev_provider = sess.provider
+            prev_model = sess.model
             sess.provider = request.provider
             sess.model = request.model
             await db.commit()
 
-    # 2. Persist the latest incoming user message
+    model_switched = bool(
+        (prev_model and prev_model != request.model)
+        or (prev_provider and prev_provider != request.provider)
+    )
+
+    # 2. Persist incoming user message unless regenerating an edited prompt
     user_msg_input = request.messages[-1] if request.messages else None
-    if user_msg_input and user_msg_input.role == "user":
+    if user_msg_input and user_msg_input.role == "user" and not request.regenerate_from_existing:
         att_json = None
         if user_msg_input.attachments:
             att_dicts = [
                 {
                     "id": a.id,
+                    "image_id": a.image_id or (a.id if a.type.startswith("image/") else None),
                     "name": a.name,
                     "size": a.size,
                     "type": a.type,
-                    "data": a.data if (a.data and len(a.data) < 200000) else None,
+                    "image_url": a.image_url,
+                    "width": a.width,
+                    "height": a.height,
+                    "estimated_vision_tokens": a.estimated_vision_tokens,
+                    "extracted_text": a.extracted_text,
+                    "data": a.data if (a.data and len(a.data) < 200000 and not a.image_url) else None,
                 }
                 for a in user_msg_input.attachments
             ]
@@ -126,7 +139,7 @@ async def chat_completions(
         db.add(user_db_msg)
         await db.commit()
 
-    # 3. Pull chronological conversation history from DB for cross-model fidelity
+    # 3. Pull canonical chronological conversation history from DB
     stmt = (
         select(MessageModel)
         .where(MessageModel.session_id == session_id)
@@ -155,33 +168,69 @@ async def chat_completions(
             for m in request.messages
         ]
 
-    # 4. Optional Live Web Search Grounding with Fast Intent Gatekeeper
+    # 4. Knowledge Base / Session Document RAG Retrieval & Optional Web Search Grounding
+    from services.rag_service import rag_service
+    from services.rag_grounding import format_rag_grounding_block, format_rag_sources
+
+    rag_matches: List[Dict[str, Any]] = []
+    rag_sources: List[Dict[str, Any]] = []
+    rag_block: Optional[str] = None
+    raw_query = (user_msg_input.content.strip() if user_msg_input and user_msg_input.content else "")
+
+    if raw_query:
+        if request.attached_file_ids:
+            rag_matches = await rag_service.query_documents(
+                db, current_user.id, raw_query, top_k=5, document_ids=request.attached_file_ids
+            )
+        elif request.use_knowledge_base:
+            rag_matches = await rag_service.query_documents(db, current_user.id, raw_query, top_k=5)
+        elif session_id:
+            session_docs = await rag_service.list_documents(db, current_user.id, session_id=session_id)
+            if session_docs:
+                rag_matches = await rag_service.query_documents(
+                    db, current_user.id, raw_query, top_k=5, session_id=session_id
+                )
+
+    if rag_matches:
+        rag_block = format_rag_grounding_block(rag_matches)
+        rag_sources = format_rag_sources(rag_matches)
+
     web_sources: List[Dict[str, Any]] = []
-    grounding_block: Optional[str] = None
+    web_grounding_block: Optional[str] = None
     search_notice: Optional[str] = None
     search_triggered = False
 
     effective_reasoning_budget = request.reasoning_budget if request.enable_thinking else 0
-    if request.web_search:
-        if user_msg_input and user_msg_input.content.strip():
-            raw_query = user_msg_input.content.strip()
-            # Fast intent router: skip web search for greetings, chit-chat, pure code, pure math
-            if should_trigger_web_search(raw_query):
-                search_triggered = True
-                logger.info(f"Running live web search for query: {raw_query[:60]}")
-                try:
-                    web_sources = await web_search_service.search(raw_query, limit=5)
-                    if web_sources:
-                        grounding_block = web_search_service.format_grounding_block(web_sources)
-                    else:
-                        search_notice = "Web search returned no results, continuing with local model..."
-                except Exception as e:
-                    logger.warning(f"Web search error fallback: {e}")
-                    search_notice = "Web search unavailable, continuing with local model..."
-            else:
-                logger.info(f"Intent router bypassed web search for conversational query: {raw_query[:40]}")
+    if request.web_search and raw_query:
+        if should_trigger_web_search(raw_query):
+            search_triggered = True
+            logger.info(f"Running live web search for query: {raw_query[:60]}")
+            try:
+                web_sources = await web_search_service.search(raw_query, limit=5)
+                if web_sources:
+                    web_grounding_block = web_search_service.format_grounding_block(web_sources)
+                else:
+                    search_notice = "Web search returned no results, continuing with local model..."
+            except Exception as e:
+                logger.warning(f"Web search error fallback: {e}")
+                search_notice = "Web search unavailable, continuing with local model..."
+        else:
+            logger.info(f"Intent router bypassed web search for conversational query: {raw_query[:40]}")
 
-    # 5. Build normalized cross-model payload with frontier headroom
+    grounding_parts = [p for p in (rag_block, web_grounding_block) if p]
+    grounding_block = "\n\n".join(grounding_parts) if grounding_parts else None
+    all_sources = rag_sources + web_sources
+
+    target_supports_vision = True
+    try:
+        target_models = await provider.list_models()
+        matched_model = next((m for m in target_models if m.name == request.model or m.id == request.model), None)
+        if matched_model is not None:
+            target_supports_vision = bool(matched_model.supports_vision)
+    except Exception:
+        pass
+
+    # 5. Build normalized cross-model payload with rolling context safety
     provider_payload = build_provider_payload(
         messages=history_msgs,
         model=request.model,
@@ -194,6 +243,10 @@ async def chat_completions(
         repeat_penalty=request.repeat_penalty if request.repeat_penalty is not None else 1.1,
         max_tokens=request.max_tokens if request.max_tokens is not None else (4096 if request.enable_thinking else 1024),
         num_ctx=8192 if request.enable_thinking else 4096,
+        explicit_num_ctx=request.num_ctx,
+        target_supports_vision=target_supports_vision,
+        has_rag_sources=bool(rag_matches),
+        user_id=current_user.id,
     )
 
     normalizer = StreamNormalizer(provider=request.provider, model=request.model)
@@ -205,15 +258,27 @@ async def chat_completions(
         joule_meter.touch_request_start()
 
         try:
-            # Emit searching status only if web search was actually triggered
+            if model_switched:
+                yield f"event: status\ndata: {json.dumps({'status': 'generating', 'stage': 'model_switch', 'model_switched_to': request.model, 'from_model': prev_model})}\n\n"
+
             if search_triggered:
                 yield f"event: status\ndata: {json.dumps({'status': 'generating', 'stage': 'searching', 'message': 'Searching the web...'})}\n\n"
 
-            # Emit web sources if retrieved
-            if web_sources:
-                yield f"event: sources\ndata: {json.dumps(web_sources)}\n\n"
+            if all_sources:
+                yield f"event: sources\ndata: {json.dumps(all_sources)}\n\n"
             elif search_notice:
                 yield f"event: status\ndata: {json.dumps({'status': 'generating', 'stage': 'search_fallback', 'message': search_notice})}\n\n"
+
+            from services.inference_router import preflight_check_provider, translate_inference_error
+
+            preflight_err = await preflight_check_provider(
+                request.provider, provider, request.model, orchestrator_obj=orchestrator
+            )
+            if preflight_err:
+                trace_status = STATUS_ERROR
+                trace_error = preflight_err
+                yield f"event: error\ndata: {json.dumps({'error': preflight_err})}\n\n"
+                return
 
             yield f"event: status\ndata: {json.dumps({'status': 'generating', 'provider': request.provider, 'model': request.model})}\n\n"
 
@@ -223,9 +288,13 @@ async def chat_completions(
                 yield f"event: {event_type}\ndata: {data_json}\n\n"
 
         except Exception as e:
-            trace_error = str(e)
-            logger.error(f"Error in chat completion stream: {e}", exc_info=True)
-            yield f"event: error\ndata: {json.dumps({'error': str(e)})}\n\n"
+            from services.inference_router import translate_inference_error
+
+            friendly_error = translate_inference_error(e, request.provider, provider)
+            trace_status = STATUS_ERROR
+            trace_error = friendly_error
+            logger.error(f"Error in chat completion stream ({request.provider}): {friendly_error}", exc_info=True)
+            yield f"event: error\ndata: {json.dumps({'error': friendly_error})}\n\n"
 
         finally:
             req_end_time = time.time()
@@ -275,7 +344,7 @@ async def chat_completions(
                             thinking_duration_ms=normalizer.thinking_duration_ms,
                             provider=request.provider,
                             model=request.model,
-                            sources_json=json.dumps(web_sources) if web_sources else None,
+                            sources_json=json.dumps(all_sources) if all_sources else None,
                         )
                         persist_db.add(asst_msg)
 

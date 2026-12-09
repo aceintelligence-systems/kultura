@@ -18,6 +18,11 @@ class HubModelSearchItem(BaseModel):
     last_modified: Optional[str] = None
     description: Optional[str] = None
     pipeline_tag: Optional[str] = None
+    estimated_vram_gb: Optional[float] = None
+    weights_format: Optional[str] = None
+    vram_tier: Optional[Literal["fits", "tight", "exceeds"]] = None
+    category: Optional[str] = None
+    is_curated: bool = False
 
 
 class HubModelFile(BaseModel):
@@ -28,6 +33,7 @@ class HubModelFile(BaseModel):
     vram_estimate_mb: float
     vram_fit: Literal["fits", "tight", "too_large"]
     download_url: str
+    weights_format: Optional[str] = "GGUF"
 
 
 class HubModelDetails(BaseModel):

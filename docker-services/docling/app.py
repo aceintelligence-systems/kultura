@@ -27,7 +27,21 @@ def _extract_markdown(filename: str, raw: bytes) -> str:
 
     if lower.endswith(".docx"):
         doc = Document(io.BytesIO(raw))
-        lines = [p.text.strip() for p in doc.paragraphs if p.text and p.text.strip()]
+        lines = []
+        for p in doc.paragraphs:
+            txt = (p.text or "").strip()
+            if not txt:
+                continue
+            style_name = getattr(getattr(p, "style", None), "name", "") or ""
+            if style_name.lower().startswith("heading"):
+                lines.append(f"## {txt}")
+            else:
+                lines.append(txt)
+        for tbl in doc.tables:
+            for row in tbl.rows:
+                cells = [c.text.strip() for c in row.cells if c.text.strip()]
+                if cells:
+                    lines.append(" | ".join(cells))
         return "\n\n".join(lines)
 
     if lower.endswith(".xlsx"):
@@ -58,11 +72,13 @@ def health():
 
 @app.post("/v1alpha/convert/file")
 async def convert_file(files: UploadFile = File(...)):
+    import asyncio
     raw = await files.read()
     if not raw:
         raise HTTPException(status_code=400, detail="Empty file uploaded")
     try:
-        md = _extract_markdown(files.filename or "document.txt", raw)
+        loop = asyncio.get_running_loop()
+        md = await loop.run_in_executor(None, _extract_markdown, files.filename or "document.txt", raw)
         return {"document": {"filename": files.filename, "md_content": md}}
     except Exception as e:
         raise HTTPException(status_code=422, detail=f"Failed to parse document: {e}")

@@ -28,10 +28,7 @@ async def search_hub_models(
     limit: int = Query(20, ge=1, le=60, description="Max results"),
     current_user: UserModel = Depends(get_current_user),
 ):
-    """Search Hugging Face Hub for GGUF models with in-memory caching and exact repo lookup."""
-    if settings.KULTURA_OFFLINE:
-        logger.info("KULTURA_OFFLINE=true: outbound search disabled, returning empty list.")
-        return []
+    """Search curated multi-modal registry merged with live Hugging Face Hub results."""
     return await hub_service.search_hf_models(q=q, category=category, sort=sort, limit=limit)
 
 
@@ -41,14 +38,9 @@ async def get_model_files(
     current_user: UserModel = Depends(get_current_user),
 ):
     """
-    Fetch repository files, parse available .gguf quantizations,
-    and compute VRAM fit against host hardware.
+    Fetch repository files (.gguf, .safetensors, .onnx, diffusers),
+    compute hardware VRAM fit, and fall back to bundled curated metadata when offline.
     """
-    if settings.KULTURA_OFFLINE:
-        raise HTTPException(
-            status_code=403,
-            detail="Offline mode active (KULTURA_OFFLINE=true): outbound Hugging Face requests are disabled."
-        )
     try:
         return await hub_service.get_model_files(repo_id)
     except Exception as e:

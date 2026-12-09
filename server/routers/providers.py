@@ -67,10 +67,11 @@ async def list_provider_models(
 
 @router.post("/unload")
 async def unload_all_models(current_user: UserModel = Depends(get_current_user)):
-    """
-    Eject / Unload VRAM:
-    Unloads all active models across all engines and stops GPU containers.
-    """
+    """Explicit Eject / Unload VRAM: evicts all active models and stops GPU single-model containers."""
+    from services.permissions import PERMISSION_MODELS_LOAD, has_permission
+
+    if not has_permission(current_user, PERMISSION_MODELS_LOAD):
+        raise HTTPException(status_code=403, detail=f"Forbidden: Missing permission '{PERMISSION_MODELS_LOAD}'.")
     await orchestrator.unload_all()
     return {"status": "ok", "message": "All models evicted from VRAM", "vram": await orchestrator.get_vram_status()}
 
@@ -78,9 +79,15 @@ async def unload_all_models(current_user: UserModel = Depends(get_current_user))
 @router.post("/{provider_name}/unload")
 async def unload_provider(provider_name: str, current_user: UserModel = Depends(get_current_user)):
     """Unload a specific provider or model."""
+    from services.permissions import PERMISSION_MODELS_LOAD, has_permission
+
+    if not has_permission(current_user, PERMISSION_MODELS_LOAD):
+        raise HTTPException(status_code=403, detail=f"Forbidden: Missing permission '{PERMISSION_MODELS_LOAD}'.")
     try:
         p = get_provider(provider_name)
         await p.unload()
+        from services.vram_manager import vram_manager
+        vram_manager.mark_unloaded(provider_name)
         if orchestrator.active_provider == provider_name:
             orchestrator.active_provider = None
             orchestrator.active_model = None
@@ -95,10 +102,11 @@ async def load_model(
     request: LoadModelRequest,
     current_user: UserModel = Depends(get_current_user),
 ):
-    """
-    Model Load & Engine Switcher:
-    Streams real-time lifecycle progress events (stopping_previous -> starting_container -> loading_weights_to_vram -> ready) via SSE.
-    """
+    """Stream smart co-residency model loading steps into VRAM via SSE."""
+    from services.permissions import PERMISSION_MODELS_LOAD, has_permission
+
+    if not has_permission(current_user, PERMISSION_MODELS_LOAD):
+        raise HTTPException(status_code=403, detail=f"Forbidden: Missing permission '{PERMISSION_MODELS_LOAD}'.")
     try:
         get_provider(provider_name)
     except ValueError as e:
@@ -115,9 +123,63 @@ async def load_model(
     return StreamingResponse(
         event_generator(),
         media_type="text/event-stream",
-        headers={
-            "Cache-Control": "no-cache",
-            "Connection": "keep-alive",
-            "X-Accel-Buffering": "no",
-        },
+        headers={"Cache-Control": "no-cache", "Connection": "keep-alive", "X-Accel-Buffering": "no"},
+    )
+
+
+@router.post("/{provider_id}/start")
+async def start_provider(provider_id: str, current_user: UserModel = Depends(get_current_user)):
+    """Start a docker_managed provider engine (providers:manage) or probe external_bridge (models:load)."""
+    from core.registry import PROVIDER_REGISTRY
+    from services.permissions import PERMISSION_MODELS_LOAD, PERMISSION_PROVIDERS_MANAGE, has_permission
+    from services.provider_manager import provider_manager
+
+    if provider_id not in PROVIDER_REGISTRY:
+        raise HTTPException(status_code=404, detail=f"Unknown provider: {provider_id}")
+    req_perm = (
+        PERMISSION_PROVIDERS_MANAGE
+        if PROVIDER_REGISTRY[provider_id].kind == "docker"
+        else PERMISSION_MODELS_LOAD
+    )
+    if not has_permission(current_user, req_perm):
+        raise HTTPException(status_code=403, detail=f"Forbidden: Missing permission '{req_perm}'.")
+    return await provider_manager.start_provider(provider_id)
+
+
+@router.post("/{provider_id}/stop")
+async def stop_provider(provider_id: str, current_user: UserModel = Depends(get_current_user)):
+    """Stop a single docker_managed container (providers:manage) or disconnect an external_bridge (models:load)."""
+    from core.registry import PROVIDER_REGISTRY
+    from services.permissions import PERMISSION_MODELS_LOAD, PERMISSION_PROVIDERS_MANAGE, has_permission
+    from services.provider_manager import provider_manager
+
+    if provider_id not in PROVIDER_REGISTRY:
+        raise HTTPException(status_code=404, detail=f"Unknown provider: {provider_id}")
+    req_perm = (
+        PERMISSION_PROVIDERS_MANAGE
+        if PROVIDER_REGISTRY[provider_id].kind == "docker"
+        else PERMISSION_MODELS_LOAD
+    )
+    if not has_permission(current_user, req_perm):
+        raise HTTPException(status_code=403, detail=f"Forbidden: Missing permission '{req_perm}'.")
+    return await provider_manager.stop_provider(provider_id)
+
+
+@router.get("/{provider_id}/status/stream")
+async def stream_provider_status(provider_id: str, current_user: UserModel = Depends(get_current_user)):
+    """Stream real-time provider boot/health stages as SSE JSON frames."""
+    from core.registry import PROVIDER_REGISTRY
+    from services.provider_manager import provider_manager
+
+    if provider_id not in PROVIDER_REGISTRY:
+        raise HTTPException(status_code=404, detail=f"Unknown provider: {provider_id}")
+
+    async def sse():
+        async for evt in provider_manager.stream_status(provider_id):
+            yield f"data: {json.dumps(evt)}\n\n"
+
+    return StreamingResponse(
+        sse(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "Connection": "keep-alive", "X-Accel-Buffering": "no"},
     )

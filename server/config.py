@@ -30,8 +30,10 @@ class Settings(BaseSettings):
         f"postgresql+asyncpg://{os.getenv('POSTGRES_USER', 'kultura')}:{os.getenv('POSTGRES_PASSWORD', 'kultura')}@{os.getenv('POSTGRES_HOST', 'db')}:{os.getenv('POSTGRES_PORT', '5432')}/{os.getenv('POSTGRES_DB', 'kultura')}"
     )
 
-    # Storage paths
+    # Storage & Gateway Public URL
     MODELS_DIR: str = os.getenv("MODELS_DIR", "/models")
+    DATA_UPLOAD_DIR: str = os.getenv("DATA_UPLOAD_DIR", "/data/uploads")
+    PUBLIC_GATEWAY_URL: str | None = os.getenv("PUBLIC_GATEWAY_URL", None)
 
     # Docker Socket
     DOCKER_SOCKET: str = os.getenv("DOCKER_HOST", "unix:///var/run/docker.sock")
@@ -65,6 +67,11 @@ class Settings(BaseSettings):
     # Orchestrator & VRAM
     AUTO_UNLOAD_MINUTES: int = int(os.getenv("AUTO_UNLOAD_MINUTES", "10"))
     GPU_TOTAL_VRAM_MB: int = int(os.getenv("GPU_TOTAL_VRAM_MB", "4096"))
+
+    # Provider Pre-Flight & Docker Discovery
+    PREFLIGHT_HEALTH_TIMEOUT_S: float = float(os.getenv("PREFLIGHT_HEALTH_TIMEOUT_S", "0.2"))
+    COMPOSE_PROJECT_NAME: str | None = os.getenv("COMPOSE_PROJECT_NAME", None)
+    DOCKER_LABEL_CACHE_TTL_S: float = float(os.getenv("DOCKER_LABEL_CACHE_TTL_S", "2.0"))
 
     # Phase 1: Joule Meter & Energy Economics
     TARIFF_PER_KWH: float = float(os.getenv("TARIFF_PER_KWH", "0.15"))

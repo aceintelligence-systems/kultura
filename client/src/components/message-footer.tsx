@@ -1,13 +1,13 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Zap, Info, X, Volume2, Copy, Check, Trash2 } from "lucide-react";
+import { Zap, Info, X, Volume2, Copy, Check } from "lucide-react";
 import type { Message } from "@/types/chat";
 import { synthesizeSpeechApi } from "@/lib/api";
 
 export { SourcesStrip, SearchingWebIndicator, GeneratingIndicator } from "./message-indicators";
 
-export function StatsBar({ message, onDelete }: { message: Message; onDelete?: () => void }) {
+export function StatsBar({ message }: { message: Message }) {
   const [copied, setCopied] = useState(false);
   const [speaking, setSpeaking] = useState(false);
   const [liveElapsed, setLiveElapsed] = useState("0.0s");
@@ -165,15 +165,6 @@ export function StatsBar({ message, onDelete }: { message: Message; onDelete?: (
           >
             {copied ? <Check size={13} /> : <Copy size={13} />}
           </button>
-          {onDelete && (
-            <button
-              onClick={onDelete}
-              title="Delete"
-              className="p-1 rounded text-[var(--text-muted)] hover:text-red-500 transition-colors cursor-pointer"
-            >
-              <Trash2 size={13} />
-            </button>
-          )}
         </div>
       </div>
     </div>

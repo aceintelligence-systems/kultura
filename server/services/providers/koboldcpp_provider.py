@@ -17,18 +17,6 @@ class KoboldCppProvider(BaseProvider):
     def name(self) -> str:
         return "koboldcpp"
 
-    @property
-    def display_name(self) -> str:
-        return "KoboldCpp"
-
-    @property
-    def is_container(self) -> bool:
-        return True
-
-    @property
-    def container_name(self) -> Optional[str]:
-        return "kultura-koboldcpp"
-
     def get_base_url(self) -> str:
         return settings.KOBOLDCPP_BASE_URL
 
@@ -63,7 +51,9 @@ class KoboldCppProvider(BaseProvider):
         return False
 
     async def list_models(self) -> List[ModelInfo]:
-        """Scans /models for .gguf files."""
+        """Scans /models for .gguf files and enriches GGUF & live engine context limits."""
+        from services.context_meta import read_gguf_context_meta
+
         models: List[ModelInfo] = []
         models_dir = Path(settings.MODELS_DIR) if Path(settings.MODELS_DIR).exists() else Path("./models").resolve()
 
@@ -73,6 +63,12 @@ class KoboldCppProvider(BaseProvider):
                     continue
                 if "mmproj" in f.name.lower():
                     continue
+                gguf_meta = read_gguf_context_meta(f)
+                base_stem = f.stem.split(".")[0].lower()
+                has_mmproj = models_dir.exists() and any(
+                    "mmproj" in p.name.lower() and base_stem in p.name.lower()
+                    for p in models_dir.glob("*.gguf")
+                )
                 models.append(
                     ModelInfo(
                         id=f.name,
@@ -81,6 +77,10 @@ class KoboldCppProvider(BaseProvider):
                         size_bytes=f.stat().st_size,
                         format="gguf",
                         is_active=False,
+                        supports_vision=has_mmproj,
+                        context_length=gguf_meta.get("context_length"),
+                        architecture=gguf_meta.get("architecture"),
+                        parameter_size=gguf_meta.get("parameter_size"),
                     )
                 )
 
@@ -89,12 +89,29 @@ class KoboldCppProvider(BaseProvider):
             try:
                 base_url = await self._resolve_url()
                 async with httpx.AsyncClient(timeout=1.5) as client:
+                    active_ctx = None
+                    try:
+                        ctx_resp = await client.get(f"{base_url}/api/extra/true_max_context_length")
+                        if ctx_resp.status_code == 200:
+                            active_ctx = ctx_resp.json().get("value")
+                    except Exception:
+                        pass
+                    if active_ctx is None:
+                        try:
+                            p_resp = await client.get(f"{base_url}/props")
+                            if p_resp.status_code == 200:
+                                active_ctx = p_resp.json().get("default_generation_settings", {}).get("n_ctx")
+                        except Exception:
+                            pass
+
                     resp = await client.get(f"{base_url}/api/v1/model")
                     if resp.status_code == 200:
                         current_model = resp.json().get("result", "")
                         for m in models:
                             if m.name in current_model:
                                 m.is_active = True
+                                if isinstance(active_ctx, int) and active_ctx > 0:
+                                    m.active_context_length = active_ctx
             except Exception:
                 pass
 
@@ -111,8 +128,10 @@ class KoboldCppProvider(BaseProvider):
             yield {"step": "error", "message": f"Model '{model}' not found in {settings.MODELS_DIR}. Place .gguf in ./models."}
             return
 
+        from services.docker_engine_launcher import restart_koboldcpp_with_model
+
         yield {"step": "starting_container", "message": f"Starting KoboldCpp container with {model}..."}
-        success = await docker_manager.restart_koboldcpp_with_model(model, mmproj)
+        success = await restart_koboldcpp_with_model(model, mmproj)
         if not success:
             yield {"step": "error", "message": f"Failed to start {self.container_name}"}
             return

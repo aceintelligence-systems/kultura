@@ -20,7 +20,7 @@ RUN groupadd -r -g 10001 kultura && \
     mkdir -p /workspace /var/lib/mcp && \
     chown -R kultura:kultura /app /workspace /var/lib/mcp
 
-COPY --chown=kultura:kultura app.py .
+COPY --chown=kultura:kultura app.py security.py ./
 
 USER kultura
 EXPOSE 3000

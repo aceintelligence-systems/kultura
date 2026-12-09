@@ -1,10 +1,12 @@
 "use client";
 
-import { useEffect, useRef, useMemo } from "react";
+import { useEffect, useRef, useMemo, useState, useCallback } from "react";
+import { ArrowDown } from "lucide-react";
 import type { Message } from "@/types/chat";
 import { ThinkingBlock } from "./thinking-block";
 import { ModelBrandIcon } from "./model-brand-icon";
 import { MarkdownBody } from "./message-markdown";
+import { UserMessage } from "./user-message";
 import {
   SourcesStrip,
   SearchingWebIndicator,
@@ -12,39 +14,7 @@ import {
   StatsBar,
 } from "./message-footer";
 
-function UserMessage({ message }: { message: Message }) {
-  return (
-    <div className="flex flex-col items-end px-1 gap-2">
-      {message.attachments && message.attachments.length > 0 && (
-        <div className="flex flex-wrap gap-2 justify-end">
-          {message.attachments.map((att) => (
-            <div key={att.id} className="rounded-lg overflow-hidden border border-[var(--border-strong)]">
-              {att.data && att.type.startsWith("image/") ? (
-                <img src={att.data} alt={att.name} className="max-w-[200px] max-h-[140px] object-cover" />
-              ) : (
-                <div className="px-2.5 py-1 text-xs bg-[var(--bg-surface)] text-[var(--text-secondary)]">
-                  {att.name}
-                </div>
-              )}
-            </div>
-          ))}
-        </div>
-      )}
-      <div
-        className="max-w-lg rounded-2xl rounded-tr-sm px-4 py-2.5 text-[15px] border border-[var(--border-subtle)]"
-        style={{
-          backgroundColor: "var(--bg-elevated)",
-          color: "var(--text-primary)",
-          lineHeight: 1.6,
-        }}
-      >
-        {message.content}
-      </div>
-    </div>
-  );
-}
-
-function AssistantMessage({ message, onDelete }: { message: Message; onDelete?: () => void }) {
+function AssistantMessage({ message }: { message: Message }) {
   return (
     <div className="flex flex-col px-1">
       <div className="flex items-center gap-2 mb-2 font-mono text-[11px] text-[var(--text-muted)]">
@@ -82,29 +52,78 @@ function AssistantMessage({ message, onDelete }: { message: Message; onDelete?: 
 
       {message.content && <MarkdownBody content={message.content} sources={message.sources} />}
 
-      <StatsBar message={message} onDelete={onDelete} />
+      <StatsBar message={message} />
+    </div>
+  );
+}
+
+function SystemCheckpointMessage({ message }: { message: Message }) {
+  return (
+    <div
+      className="rounded-xl border px-4 py-3 text-xs"
+      style={{
+        backgroundColor: "var(--bg-subtle)",
+        borderColor: "var(--border-subtle)",
+        color: "var(--text-secondary)",
+      }}
+    >
+      <div className="flex items-center gap-2 mb-1.5 font-mono text-[10px] uppercase tracking-wider text-[var(--text-muted)]">
+        <span className="w-1.5 h-1.5 rounded-full bg-[var(--accent-warm)]" />
+        <span>Context Checkpoint</span>
+      </div>
+      <MarkdownBody content={message.content} />
     </div>
   );
 }
 
 export function MessageList({
   messages,
-  onDeleteMessage,
+  isGenerating = false,
+  supportsVision = true,
+  onEditMessage,
 }: {
   messages: Message[];
-  onDeleteMessage?: (id: string) => void;
+  isGenerating?: boolean;
+  supportsVision?: boolean;
+  onEditMessage?: (id: string, newContent: string, updatedAttachments?: import("@/types/chat").FileAttachment[]) => void;
 }) {
-  const bottomRef = useRef<HTMLDivElement>(null);
+  const containerRef = useRef<HTMLDivElement>(null);
+  const isUserAtBottomRef = useRef(true);
+  const [isUserAtBottom, setIsUserAtBottom] = useState(true);
+  const prevLenRef = useRef(messages.length);
+
+  const checkAtBottom = useCallback(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight <= 40;
+    isUserAtBottomRef.current = atBottom;
+    setIsUserAtBottom(atBottom);
+  }, []);
+
+  const scrollToBottom = useCallback((smooth = false) => {
+    const el = containerRef.current;
+    if (!el) return;
+    isUserAtBottomRef.current = true;
+    setIsUserAtBottom(true);
+    el.scrollTo({ top: el.scrollHeight, behavior: smooth ? "smooth" : "auto" });
+  }, []);
 
   useEffect(() => {
-    const isNearBottom =
-      typeof window !== "undefined"
-        ? window.innerHeight + window.scrollY >= document.body.offsetHeight - 150
-        : true;
-    if (isNearBottom) {
-      bottomRef.current?.scrollIntoView({ behavior: "smooth" });
+    // Re-engage auto-scroll when the user submits a new prompt turn
+    if (messages.length > prevLenRef.current) {
+      const last = messages[messages.length - 1];
+      if (last?.role === "user" || messages[messages.length - 2]?.role === "user") {
+        scrollToBottom(false);
+      }
     }
-  }, [messages.length, messages[messages.length - 1]?.content]);
+    prevLenRef.current = messages.length;
+  }, [messages, scrollToBottom]);
+
+  useEffect(() => {
+    if (isUserAtBottomRef.current && containerRef.current) {
+      containerRef.current.scrollTop = containerRef.current.scrollHeight;
+    }
+  }, [messages]);
 
   const renderedItems = useMemo(() => {
     const items: React.ReactNode[] = [];
@@ -113,7 +132,9 @@ export function MessageList({
     for (let i = 0; i < messages.length; i++) {
       const msg = messages[i];
 
-      if (msg.role === "assistant") {
+      if (msg.role === "system") {
+        items.push(<SystemCheckpointMessage key={msg.id} message={msg} />);
+      } else if (msg.role === "assistant") {
         if (
           lastAssistant !== null &&
           (msg.provider !== lastAssistant.provider || msg.model !== lastAssistant.model) &&
@@ -132,24 +153,56 @@ export function MessageList({
           );
         }
         lastAssistant = { provider: msg.provider, model: msg.model };
-
-        items.push(
-          <AssistantMessage key={msg.id} message={msg} onDelete={() => onDeleteMessage?.(msg.id)} />
-        );
+        items.push(<AssistantMessage key={msg.id} message={msg} />);
       } else {
-        items.push(<UserMessage key={msg.id} message={msg} />);
+        items.push(
+          <UserMessage
+            key={msg.id}
+            message={msg}
+            isGenerating={isGenerating}
+            supportsVision={supportsVision}
+            onEditSubmit={onEditMessage}
+          />
+        );
       }
     }
 
     return items;
-  }, [messages, onDeleteMessage]);
+  }, [messages, isGenerating, supportsVision, onEditMessage]);
+
+  const anyStreaming = messages.some((m) => m.isStreaming);
 
   return (
-    <div className="flex-1 overflow-y-auto">
-      <div className="mx-auto w-full max-w-2xl px-4 pt-8 pb-36 flex flex-col gap-6">
-        {renderedItems}
-        <div ref={bottomRef} />
+    <div className="relative flex-1 min-h-0 flex flex-col">
+      <div
+        ref={containerRef}
+        onScroll={checkAtBottom}
+        onWheel={(e) => {
+          if (e.deltaY < 0) {
+            isUserAtBottomRef.current = false;
+            setIsUserAtBottom(false);
+          }
+        }}
+        onTouchMove={checkAtBottom}
+        className="flex-1 overflow-y-auto"
+      >
+        <div className="mx-auto w-full max-w-2xl px-4 pt-8 pb-36 flex flex-col gap-6">
+          {renderedItems}
+        </div>
       </div>
+
+      {!isUserAtBottom && (anyStreaming || messages.length > 2) && (
+        <div className="pointer-events-none absolute bottom-4 inset-x-0 flex justify-center z-20">
+          <button
+            type="button"
+            onClick={() => scrollToBottom(true)}
+            className="pointer-events-auto flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-[var(--bg-surface)] hover:bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-xs font-medium text-[var(--text-primary)] shadow-sm transition cursor-pointer"
+          >
+            <ArrowDown size={12} className="text-[var(--accent-warm)]" />
+            <span>Scroll to bottom</span>
+          </button>
+        </div>
+      )}
     </div>
   );
 }

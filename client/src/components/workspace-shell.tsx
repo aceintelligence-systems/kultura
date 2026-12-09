@@ -1,5 +1,8 @@
 "use client";
 
+import { useState } from "react";
+import { usePathname } from "next/navigation";
+import type { ModelInfo } from "@/types/provider";
 import { SidebarRail } from "@/components/sidebar-rail";
 import { WelcomeScreen } from "@/components/welcome-screen";
 import { MessageList } from "@/components/message-list";
@@ -40,7 +43,7 @@ interface WorkspaceShellProps {
   onModelDownloaded: () => void;
   isActive: boolean;
   messages: Message[];
-  onDeleteMessage: (id: string) => void;
+  onEditMessage: (id: string, newContent: string, updatedAttachments?: FileAttachment[]) => void;
   onSend: (content: string) => void;
   onStop: () => void;
   onAddFile: (file: File) => void;
@@ -49,6 +52,10 @@ interface WorkspaceShellProps {
   isGenerating: boolean;
   settings: ChatInferenceSettings;
   onUpdateSettings: (next: Partial<ChatInferenceSettings>) => void;
+  onCompactSession?: () => Promise<void> | void;
+  isCompacting?: boolean;
+  compactStatus?: string | null;
+  compactError?: string | null;
 }
 
 export function WorkspaceShell(props: WorkspaceShellProps) {
@@ -75,7 +82,7 @@ export function WorkspaceShell(props: WorkspaceShellProps) {
     onModelDownloaded,
     isActive,
     messages,
-    onDeleteMessage,
+    onEditMessage,
     onSend,
     onStop,
     onAddFile,
@@ -84,7 +91,24 @@ export function WorkspaceShell(props: WorkspaceShellProps) {
     isGenerating,
     settings,
     onUpdateSettings,
+    onCompactSession,
+    isCompacting,
+    compactStatus,
+    compactError,
   } = props;
+  const pathname = usePathname();
+  const isChatPath = pathname === "/" || pathname === "/chat" || pathname.startsWith("/chat/");
+  const isChatRoute = isChatPath && activeView === "chat";
+  const [providerModels, setProviderModels] = useState<ModelInfo[]>([]);
+  const activeModelInfo = providerModels.find(
+    (m) => m.name === selectedModel || m.id === selectedModel
+  );
+  const supportsVision = activeModelInfo?.supports_vision !== false;
+  const sharedComposerProps = {
+    onSend, onStop, onAddFile, onRemoveFile, attachments,
+    disabled: !selectedModel, isGenerating, isModelReady: true,
+    selectedProvider, selectedModel, providerModels, messages, settings, onUpdateSettings,
+  };
 
   return (
     <div className="flex h-screen w-screen overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)]">
@@ -100,16 +124,20 @@ export function WorkspaceShell(props: WorkspaceShellProps) {
       />
 
       <div className="flex flex-col flex-1 min-w-0 overflow-hidden">
-        <ProviderModelSelector
-          selectedProvider={selectedProvider}
-          selectedModel={selectedModel}
-          onSelectProvider={onSelectProvider}
-          onSelectModel={onSelectModel}
-          isModelReady={isModelReady}
-          setIsModelReady={setIsModelReady}
-          onOpenHub={onOpenHub}
-          refreshKey={modelRefreshKey}
-        />
+        {isChatRoute && (
+          <ProviderModelSelector
+            selectedProvider={selectedProvider}
+            selectedModel={selectedModel}
+            onModelsChange={setProviderModels}
+            onSelectProvider={onSelectProvider}
+            onSelectModel={onSelectModel}
+            isModelReady={isModelReady}
+            setIsModelReady={setIsModelReady}
+            onOpenHub={onOpenHub}
+            refreshKey={modelRefreshKey}
+            enabled={isChatRoute}
+          />
+        )}
 
         {activeView === "observability" ? (
           <PermissionGate
@@ -153,37 +181,25 @@ export function WorkspaceShell(props: WorkspaceShellProps) {
           />
         ) : isActive ? (
           <div className="flex flex-col flex-1 min-h-0 overflow-hidden">
-            <MessageList messages={messages} onDeleteMessage={onDeleteMessage} />
+            <MessageList
+              messages={messages}
+              isGenerating={isGenerating}
+              supportsVision={supportsVision}
+              onEditMessage={onEditMessage}
+            />
             <div className="mx-auto w-full max-w-2xl px-4 pb-6 pt-2">
               <PromptComposer
-                onSend={onSend}
-                onStop={onStop}
-                onAddFile={onAddFile}
-                onRemoveFile={onRemoveFile}
-                attachments={attachments}
-                disabled={!selectedModel}
-                isGenerating={isGenerating}
-                isModelReady={true}
-                selectedModel={selectedModel}
-                settings={settings}
-                onUpdateSettings={onUpdateSettings}
+                {...sharedComposerProps}
+                activeSessionId={activeSessionId}
+                onCompactSession={onCompactSession}
+                isCompacting={isCompacting}
+                compactStatus={compactStatus}
+                compactError={compactError}
               />
             </div>
           </div>
         ) : (
-          <WelcomeScreen
-            onSend={onSend}
-            onStop={onStop}
-            onAddFile={onAddFile}
-            onRemoveFile={onRemoveFile}
-            attachments={attachments}
-            disabled={!selectedModel}
-            isGenerating={isGenerating}
-            isModelReady={true}
-            selectedModel={selectedModel}
-            settings={settings}
-            onUpdateSettings={onUpdateSettings}
-          />
+          <WelcomeScreen {...sharedComposerProps} />
         )}
       </div>
     </div>

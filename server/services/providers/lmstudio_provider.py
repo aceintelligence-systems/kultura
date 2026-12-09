@@ -15,14 +15,6 @@ class LMStudioProvider(BaseProvider):
     def name(self) -> str:
         return "lmstudio"
 
-    @property
-    def display_name(self) -> str:
-        return "LM Studio"
-
-    @property
-    def is_container(self) -> bool:
-        return False
-
     def get_base_url(self) -> str:
         return settings.LMSTUDIO_BASE_URL
 
@@ -49,22 +41,35 @@ class LMStudioProvider(BaseProvider):
         return False
 
     async def list_models(self) -> List[ModelInfo]:
+        from services.context_meta import fetch_lmstudio_v0_meta
+
         models: List[ModelInfo] = []
         base_url = await self._resolve_url()
         try:
             async with httpx.AsyncClient(timeout=2.0) as client:
+                v0_meta = await fetch_lmstudio_v0_meta(client, base_url)
                 resp = await client.get(f"{base_url}/v1/models")
                 if resp.status_code == 200:
                     data = resp.json()
                     for item in data.get("data", []):
                         m_id = item.get("id", "")
+                        extra = v0_meta.get(m_id, {})
+                        supports_vision = bool(
+                            extra.get("type") == "vlm"
+                            or any(tok in m_id.lower() for tok in ("vision", "-vl", "llava", "vlm"))
+                        )
                         models.append(
                             ModelInfo(
                                 id=m_id,
                                 name=m_id,
                                 provider=self.name,
                                 format="gguf",
-                                is_active=True,
+                                is_active=extra.get("state", "loaded") == "loaded",
+                                supports_vision=supports_vision,
+                                context_length=extra.get("context_length") or item.get("max_context_length") or item.get("context_length"),
+                                active_context_length=extra.get("active_context_length"),
+                                architecture=extra.get("architecture"),
+                                quantization_level=extra.get("quantization_level"),
                             )
                         )
         except Exception as e:

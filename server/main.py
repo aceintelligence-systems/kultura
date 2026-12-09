@@ -19,6 +19,12 @@ from routers import (
     audio_router,
     rag_router,
     mcp_router,
+    session_compact_router,
+    session_edit_router,
+    files_router,
+    vram_router,
+    sidecars_router,
+    integrations_router,
 )
 from services.orchestrator import orchestrator
 from services.joule_meter import joule_meter
@@ -69,12 +75,18 @@ app.include_router(observability_router)
 app.include_router(ledger_router)
 app.include_router(system_router)
 app.include_router(providers_router)
+app.include_router(vram_router)
 app.include_router(sessions_router)
+app.include_router(session_compact_router)
+app.include_router(session_edit_router)
 app.include_router(chat_router)
 app.include_router(hub_router)
 app.include_router(audio_router)
 app.include_router(rag_router)
+app.include_router(files_router)
 app.include_router(mcp_router)
+app.include_router(sidecars_router)
+app.include_router(integrations_router)
 
 
 

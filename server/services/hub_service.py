@@ -6,7 +6,7 @@ import re
 import time
 import uuid
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple, AsyncGenerator
+from typing import Any, Dict, List, Optional, Tuple, AsyncGenerator
 import httpx
 
 from config import settings
@@ -16,19 +16,25 @@ from schemas.hub_schemas import (
     HubModelDetails,
     DownloadStatusItem,
 )
+from services.curated_hub import (
+    compute_vram_tier,
+    get_curated_model_details,
+    search_curated_models,
+)
 from services.docker_manager import docker_manager
 from services.providers import get_provider
 
 logger = logging.getLogger("kultura.hub")
 
 QUANT_REGEX = re.compile(
-    r"(?:[._-]|^)(iq\d+_[a-z0-9_]+|q\d+_[a-z0-9_]+|q\d+_[0-9]|q\d+|fp16|f16|bf16|f32)(?:[._-]|$|\.gguf)",
+    r"(?:[._-]|^)(iq\d+_[a-z0-9_]+|q\d+_[a-z0-9_]+|q\d+_[0-9]|q\d+|fp16|f16|bf16|f32|fp8)(?:[._-]|$|\.(?:gguf|safetensors|onnx|bin))",
     re.IGNORECASE,
 )
 PARAM_REGEX = re.compile(
     r"(?:^|[._-])(\d+(?:\.\d+)?[bmBM])(?:[._-]|$)",
     re.IGNORECASE,
 )
+WEIGHT_EXTENSIONS = (".gguf", ".safetensors", ".onnx", ".pth", ".bin")
 
 
 def format_bytes(num_bytes: int) -> str:
@@ -38,6 +44,19 @@ def format_bytes(num_bytes: int) -> str:
     if mb >= 1024:
         return f"{mb / 1024:.2f} GB"
     return f"{mb:.1f} MB"
+
+
+def _infer_weights_format(filenames: List[str], tags: List[str]) -> str:
+    lower_names = [n.lower() for n in filenames]
+    if any(n.endswith(".gguf") for n in lower_names) or "gguf" in tags:
+        return "GGUF"
+    if any(n.endswith(".onnx") for n in lower_names) or "onnx" in tags:
+        return "ONNX"
+    if "diffusers" in tags:
+        return "Diffusers"
+    if any(n.endswith(".safetensors") for n in lower_names) or "safetensors" in tags:
+        return "Safetensors"
+    return "GGUF"
 
 
 class HubService:
@@ -72,14 +91,27 @@ class HubService:
         sort: str = "downloads",
         limit: int = 20,
     ) -> List[HubModelSearchItem]:
-        """Proxy Hugging Face Hub API for GGUF models with in-memory caching and exact repo lookup."""
+        """Search verified curated catalog merged with live HF Hub results across all modalities."""
         cache_key = f"{q or ''}:{category or ''}:{sort}:{limit}"
         now = time.time()
 
         if cache_key in self._search_cache:
             ts, cached_data = self._search_cache[cache_key]
-            if now - ts < self._cache_ttl:
+            if now - ts < self._cache_ttl and cached_data:
                 return cached_data
+
+        total_vram_mb = docker_manager.get_vram_usage().get("total_mb", 4096.0)
+        curated_items = search_curated_models(
+            q=q,
+            category=category,
+            sort=sort,
+            total_vram_mb=total_vram_mb,
+        )
+
+        if settings.KULTURA_OFFLINE:
+            limited = curated_items[:limit]
+            self._search_cache[cache_key] = (now, limited)
+            return limited
 
         hf_sort_map = {
             "downloads": "downloads",
@@ -96,28 +128,34 @@ class HubService:
             "audio-classification",
             "voice-activity-detection",
         }
-        AUDIO_KEYWORDS = {"audio", "speech", "asr", "tts", "whisper", "voice"}
+        AUDIO_KEYWORDS = {"audio", "speech", "asr", "tts", "whisper", "voice", "kokoro"}
         is_audio_query = bool(
             (category == "audio") or (q and any(k in q.lower() for k in AUDIO_KEYWORDS))
         )
 
-        params = {
-            "filter": "gguf",
+        cat = (category or "all").lower()
+        params: Dict[str, Any] = {
             "full": "true",
             "sort": hf_sort,
             "direction": "-1",
-            "limit": min(limit, 60),
+            "limit": min(max(limit, 24), 60),
         }
+        if cat in ("text-generation", "code"):
+            params["filter"] = "gguf"
+        elif cat == "video":
+            params["pipeline_tag"] = "text-to-video"
+        elif cat == "audio":
+            params["pipeline_tag"] = "automatic-speech-recognition"
+
         clean_q = q.strip() if q else ""
         if clean_q:
             params["search"] = clean_q
 
         url = "https://huggingface.co/api/models"
-        items: List[HubModelSearchItem] = []
+        hf_items: List[HubModelSearchItem] = []
 
         try:
-            async with httpx.AsyncClient(timeout=10.0, headers=self._client_headers) as client:
-                # 0. Check direct exact repo search (e.g. "OMCHOKSI108/mycustomModel")
+            async with httpx.AsyncClient(timeout=8.0, headers=self._client_headers) as client:
                 if "/" in clean_q:
                     try:
                         exact_resp = await client.get(f"https://huggingface.co/api/models/{clean_q}")
@@ -127,18 +165,22 @@ class HubService:
                             em_author = em.get("author") or em_id.split("/")[0]
                             em_name = em_id.split("/")[-1]
                             em_siblings = em.get("siblings") or []
-                            em_gguf = [
-                                f for f in em_siblings
-                                if isinstance(f, dict) and f.get("rfilename", "").lower().endswith(".gguf")
+                            em_names = [
+                                str(f.get("rfilename", ""))
+                                for f in em_siblings
+                                if isinstance(f, dict)
                             ]
-                            items.append(
+                            em_gguf = [n for n in em_names if n.lower().endswith(".gguf")]
+                            em_tags = em.get("tags", [])[:12]
+                            em_fmt = _infer_weights_format(em_names, em_tags)
+                            hf_items.append(
                                 HubModelSearchItem(
                                     id=em_id,
                                     author=em_author,
                                     name=em_name,
                                     downloads=em.get("downloads", 0),
                                     likes=em.get("likes", 0),
-                                    tags=em.get("tags", [])[:12],
+                                    tags=em_tags,
                                     architecture=em.get("config", {}).get("architectures", [None])[0] if em.get("config") else None,
                                     context_length=em.get("config", {}).get("max_position_embeddings") if em.get("config") else None,
                                     total_params_formatted=None,
@@ -146,6 +188,9 @@ class HubService:
                                     gguf_count=len(em_gguf) or len(em_siblings),
                                     last_modified=em.get("lastModified"),
                                     pipeline_tag=em.get("pipeline_tag"),
+                                    weights_format=em_fmt,
+                                    vram_tier="tight",
+                                    category=cat,
                                     description=f"Custom HuggingFace Repository ({em_id})",
                                 )
                             )
@@ -157,7 +202,7 @@ class HubService:
                     raw_models = resp.json()
                     for m in raw_models:
                         m_id = m.get("id", "")
-                        if not m_id or any(item.id == m_id for item in items):
+                        if not m_id or any(item.id == m_id for item in hf_items):
                             continue
 
                         author = m.get("author") or (m_id.split("/")[0] if "/" in m_id else "community")
@@ -165,42 +210,41 @@ class HubService:
                         tags = m.get("tags", [])
                         pipeline_tag = m.get("pipeline_tag")
 
-                        # Category Filtering
-                        if category == "code":
-                            if not any(k in name.lower() for k in ["code", "coder", "dev", "deepseek-coder"]) and not any("code" in t.lower() for t in tags):
+                        if cat == "code":
+                            if not any(k in name.lower() for k in ["code", "coder", "dev", "deepseek"]) and not any("code" in t.lower() for t in tags):
                                 continue
-                        elif category == "image":
-                            if not any(k in (pipeline_tag or "").lower() for k in ["image", "vision"]) and not any(k in name.lower() for k in ["vision", "vl", "clip", "flux", "diffus"]) and not any("vision" in t.lower() for t in tags):
+                        elif cat == "image":
+                            if not any(k in (pipeline_tag or "").lower() for k in ["image", "vision"]) and not any(k in name.lower() for k in ["vision", "vl", "clip", "flux", "sdxl", "diffus"]) and not any("vision" in t.lower() for t in tags):
                                 continue
-                        elif category == "audio":
+                        elif cat == "audio":
                             if pipeline_tag not in NON_LLM_PIPELINES and not any(k in name.lower() for k in AUDIO_KEYWORDS):
                                 continue
-                        elif category == "video":
-                            if "video" not in (pipeline_tag or "") and not any("video" in t.lower() for t in tags):
+                        elif cat == "video":
+                            if "video" not in (pipeline_tag or "").lower() and not any("video" in t.lower() for t in tags) and "video" not in name.lower() and "wan" not in name.lower():
                                 continue
-                        elif category == "text-generation":
-                            if pipeline_tag in NON_LLM_PIPELINES:
+                        elif cat == "text-generation":
+                            if pipeline_tag in NON_LLM_PIPELINES or "video" in (pipeline_tag or "").lower():
                                 continue
 
-                        # 1. Filter out non-text/audio models unless explicitly searched
-                        if pipeline_tag in NON_LLM_PIPELINES and not is_audio_query and category != "audio":
-                            continue
-
-                        lower_name = name.lower()
-                        if not is_audio_query and category != "audio" and any(k in lower_name for k in ["-asr", "whisper", "parakeet", "audio.cpp", "piper", "bark"]):
-                            continue
-
-                        # 2. Inspect siblings and drop repos with 0 .gguf weights
                         siblings = m.get("siblings") or []
-                        gguf_files = [
-                            f for f in siblings
-                            if isinstance(f, dict) and f.get("rfilename", "").lower().endswith(".gguf")
+                        sibling_names = [
+                            str(f.get("rfilename", ""))
+                            for f in siblings
+                            if isinstance(f, dict)
+                        ]
+                        gguf_files = [n for n in sibling_names if n.lower().endswith(".gguf")]
+                        any_weights = [
+                            n for n in sibling_names
+                            if n.lower().endswith(WEIGHT_EXTENSIONS)
                         ]
                         gguf_count = len(gguf_files)
-                        if gguf_count == 0:
+                        if cat in ("text-generation", "code") and gguf_count == 0:
+                            continue
+                        if not any_weights and "diffusers" not in tags:
                             continue
 
-                        # 3. Parse parameters and float param_size_b
+                        weights_fmt = _infer_weights_format(sibling_names, tags)
+
                         param_str = None
                         param_match = PARAM_REGEX.search(name)
                         if param_match:
@@ -216,10 +260,7 @@ class HubService:
                             try:
                                 val_str = param_str.upper().replace("B", "").replace("M", "").strip()
                                 val = float(val_str)
-                                if "M" in param_str.upper():
-                                    param_size_b = round(val / 1000.0, 3)
-                                else:
-                                    param_size_b = round(val, 2)
+                                param_size_b = round(val / 1000.0, 3) if "M" in param_str.upper() else round(val, 2)
                             except Exception:
                                 param_size_b = None
 
@@ -235,7 +276,12 @@ class HubService:
                                     except Exception:
                                         pass
 
-                        # Parse architecture
+                        est_vram_gb = (
+                            round(param_size_b * (0.72 if weights_fmt == "GGUF" else 2.1), 1)
+                            if param_size_b is not None
+                            else None
+                        )
+
                         arch = None
                         config = m.get("config", {}) or {}
                         if isinstance(config, dict) and config.get("architectures"):
@@ -250,7 +296,7 @@ class HubService:
                         if isinstance(config, dict) and config.get("max_position_embeddings"):
                             context_length = config["max_position_embeddings"]
 
-                        items.append(
+                        hf_items.append(
                             HubModelSearchItem(
                                 id=m_id,
                                 author=author,
@@ -262,24 +308,35 @@ class HubService:
                                 context_length=context_length,
                                 total_params_formatted=param_str,
                                 param_size_b=param_size_b,
-                                gguf_count=gguf_count,
+                                gguf_count=gguf_count or len(any_weights),
                                 last_modified=m.get("lastModified"),
                                 pipeline_tag=pipeline_tag,
                                 description=m.get("description"),
+                                estimated_vram_gb=est_vram_gb,
+                                weights_format=weights_fmt,
+                                vram_tier=compute_vram_tier(est_vram_gb, total_vram_mb),
+                                category=cat,
+                                is_curated=False,
                             )
                         )
-
-            self._search_cache[cache_key] = (now, items)
-            return items
-
         except Exception as e:
-            logger.error(f"Error searching HuggingFace Hub: {e}")
-            if cache_key in self._search_cache:
-                return self._search_cache[cache_key][1]
-            return []
+            logger.warning(f"HuggingFace Hub unavailable ({e}); serving curated fallback catalog.")
+
+        # Merge verified curated catalog first, followed by unique live HF entries
+        seen_ids = {item.id.lower() for item in curated_items}
+        merged = list(curated_items)
+        for hi in hf_items:
+            if hi.id.lower() not in seen_ids:
+                seen_ids.add(hi.id.lower())
+                merged.append(hi)
+
+        merged = merged[:limit]
+        if merged:
+            self._search_cache[cache_key] = (now, merged)
+        return merged
 
     async def get_model_files(self, repo_id: str) -> HubModelDetails:
-        """Fetch files in HF repository, parse quantizations, and compute VRAM fit."""
+        """Fetch downloadable weight files (.gguf, .safetensors, .onnx) with curated fallback."""
         tree_url = f"https://huggingface.co/api/models/{repo_id}/tree/main"
         files: List[HubModelFile] = []
         author = repo_id.split("/")[0] if "/" in repo_id else "community"
@@ -287,15 +344,18 @@ class HubService:
 
         vram_info = docker_manager.get_vram_usage()
         total_vram_mb = vram_info.get("total_mb", 4096.0)
+        curated_fallback = get_curated_model_details(repo_id, total_vram_mb=total_vram_mb)
+
+        if settings.KULTURA_OFFLINE and curated_fallback:
+            return curated_fallback
 
         raw_files = []
         try:
-            async with httpx.AsyncClient(timeout=12.0, headers=self._client_headers) as client:
+            async with httpx.AsyncClient(timeout=8.0, headers=self._client_headers) as client:
                 tree_resp = await client.get(tree_url)
                 if tree_resp.status_code == 200:
                     raw_files = tree_resp.json()
                 elif tree_resp.status_code == 404:
-                    # Fallback to model detail endpoint
                     info_resp = await client.get(f"https://huggingface.co/api/models/{repo_id}")
                     if info_resp.status_code == 200:
                         detail = info_resp.json()
@@ -303,31 +363,44 @@ class HubService:
                             raw_files.append({"type": "file", "path": s.get("rfilename", ""), "size": 0})
         except Exception as e:
             logger.warning(f"Failed to fetch model tree for {repo_id}: {e}")
+            if curated_fallback:
+                return curated_fallback
 
         for f in raw_files:
             path_str = f.get("path", "")
-            if not path_str.lower().endswith(".gguf"):
+            lower_path = path_str.lower()
+            if not lower_path.endswith(WEIGHT_EXTENSIONS):
                 continue
 
-            # Skip mmproj files from main quantization listing (can be paired)
             filename = Path(path_str).name
             size_bytes = f.get("size") or f.get("lfs", {}).get("size", 0)
 
-            quant_match = QUANT_REGEX.search(filename)
-            quant = quant_match.group(1).upper() if quant_match else "GGUF"
+            weights_fmt = "GGUF"
+            default_quant = "GGUF"
+            if lower_path.endswith(".safetensors"):
+                weights_fmt = "Safetensors"
+                default_quant = "BF16/FP16"
+            elif lower_path.endswith(".onnx"):
+                weights_fmt = "ONNX"
+                default_quant = "ONNX"
+            elif lower_path.endswith((".pth", ".bin")):
+                weights_fmt = "Diffusers"
+                default_quant = "FP16"
 
-            # Compute VRAM estimate: file size MB * 1.15 (15% KV-cache overhead)
+            quant_match = QUANT_REGEX.search(filename)
+            quant = quant_match.group(1).upper() if quant_match else default_quant
+
             size_mb = size_bytes / (1024 * 1024)
             vram_est_mb = round(size_mb * 1.15, 1)
 
             if vram_est_mb <= total_vram_mb * 0.85:
                 vram_fit = "fits"
-            elif vram_est_mb <= total_vram_mb * 1.05:
+            elif vram_est_mb <= total_vram_mb * 1.15:
                 vram_fit = "tight"
             else:
                 vram_fit = "too_large"
 
-            download_url = f"https://huggingface.co/{repo_id}/resolve/main/{filename}"
+            download_url = f"https://huggingface.co/{repo_id}/resolve/main/{path_str}"
 
             files.append(
                 HubModelFile(
@@ -338,13 +411,15 @@ class HubService:
                     vram_estimate_mb=vram_est_mb,
                     vram_fit=vram_fit,
                     download_url=download_url,
+                    weights_format=weights_fmt,
                 )
             )
 
-        # Sort files by size ascending so user sees accessible models first
+        if not files and curated_fallback:
+            return curated_fallback
+
         files.sort(key=lambda x: x.size_bytes)
 
-        # Retrieve rich model card metadata
         meta_info = {}
         try:
             async with httpx.AsyncClient(timeout=8.0, headers=self._client_headers) as client:
@@ -358,25 +433,25 @@ class HubService:
         cfg = meta_info.get("config") or {}
         card = meta_info.get("cardData") or {}
 
-        # Parse param string
         param_match = PARAM_REGEX.search(name)
-        param_str = param_match.group(1).upper() if param_match else None
+        param_str = param_match.group(1).upper() if param_match else (curated_fallback.total_params_formatted if curated_fallback else None)
+        primary_fmt = files[0].weights_format if files else (curated_fallback.weights_format if curated_fallback else "GGUF")
 
         return HubModelDetails(
             id=repo_id,
             author=author,
             name=name,
-            downloads=meta_info.get("downloads", 0),
-            likes=meta_info.get("likes", 0),
-            tags=meta_info.get("tags", [])[:15],
-            architecture=cfg.get("architectures", [None])[0] if cfg.get("architectures") else None,
+            downloads=meta_info.get("downloads", 0) or (curated_fallback.downloads if curated_fallback else 0),
+            likes=meta_info.get("likes", 0) or (curated_fallback.likes if curated_fallback else 0),
+            tags=meta_info.get("tags", [])[:15] or (curated_fallback.tags if curated_fallback else []),
+            architecture=cfg.get("architectures", [None])[0] if cfg.get("architectures") else (curated_fallback.architecture if curated_fallback else None),
             context_length=cfg.get("max_position_embeddings"),
             total_params_formatted=param_str,
             capacity_formatted=format_bytes(total_bytes) if total_bytes > 0 else None,
             license=card.get("license") or meta_info.get("license") or "open-weights",
-            pipeline_tag=meta_info.get("pipeline_tag") or "text-generation",
-            weights_format="GGUF",
-            description=meta_info.get("description"),
+            pipeline_tag=meta_info.get("pipeline_tag") or (curated_fallback.pipeline_tag if curated_fallback else "text-generation"),
+            weights_format=primary_fmt,
+            description=meta_info.get("description") or (curated_fallback.description if curated_fallback else None),
             files=files,
         )
 

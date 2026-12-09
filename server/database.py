@@ -87,6 +87,14 @@ async def init_db() -> None:
             await conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS designation VARCHAR(128);"))
             await conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS must_change_password BOOLEAN DEFAULT FALSE;"))
             await conn.execute(text("ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS monthly_budget_usd DOUBLE PRECISION;"))
+            await conn.execute(text("ALTER TABLE knowledge_documents ADD COLUMN IF NOT EXISTS session_id VARCHAR(36) REFERENCES sessions(id) ON DELETE CASCADE;"))
+            await conn.execute(text("ALTER TABLE knowledge_documents ADD COLUMN IF NOT EXISTS content_sha256 VARCHAR(64);"))
+            await conn.execute(text("ALTER TABLE knowledge_documents ADD COLUMN IF NOT EXISTS status VARCHAR(32) DEFAULT 'ready';"))
+            await conn.execute(text("ALTER TABLE knowledge_documents ADD COLUMN IF NOT EXISTS error_message TEXT;"))
+            await conn.execute(text("ALTER TABLE knowledge_documents ADD COLUMN IF NOT EXISTS file_path VARCHAR(512);"))
+            await conn.execute(text("ALTER TABLE knowledge_chunks ADD COLUMN IF NOT EXISTS session_id VARCHAR(36);"))
+            await conn.execute(text("ALTER TABLE knowledge_chunks ADD COLUMN IF NOT EXISTS page_number INTEGER;"))
+            await conn.execute(text("ALTER TABLE knowledge_chunks ADD COLUMN IF NOT EXISTS section_heading VARCHAR(256);"))
 
         # Validate Admin password policy according to environment
         active_admin_pass, is_generated = validate_admin_password_policy(

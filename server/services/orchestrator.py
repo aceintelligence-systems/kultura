@@ -3,7 +3,8 @@ import logging
 import time
 from typing import Optional, Dict, Any, List, AsyncGenerator
 import httpx
-from config import settings
+from core.config import settings
+from core.registry import list_docker_providers
 from schemas.provider_schemas import ProviderStatus, VramStatus
 from services.docker_manager import docker_manager
 from services.providers import get_provider, get_all_providers
@@ -43,8 +44,10 @@ class VramOrchestrator:
         providers = get_all_providers()
         results: List[ProviderStatus] = []
 
+        from services.provider_manager import provider_manager
+
         for name, p in providers.items():
-            is_healthy = await p.check_health()
+            is_healthy = (await p.check_health()) and not provider_manager.is_bridge_disconnected(name)
             container_status = docker_manager.get_container_status(p.container_name) if p.container_name else {}
             container_running = container_status.get("running", False)
 
@@ -55,9 +58,8 @@ class VramOrchestrator:
             else:
                 status = "offline"
 
-            # Check if this provider has models
             try:
-                models = await p.list_models()
+                models = await p.list_models() if not provider_manager.is_bridge_disconnected(name) else []
                 models_count = len(models)
             except Exception:
                 models_count = 0
@@ -71,6 +73,7 @@ class VramOrchestrator:
                         self.active_model = m.name
                         break
 
+            lc = provider_manager.get_snapshot(name, is_healthy, container_running)
             results.append(
                 ProviderStatus(
                     name=name,
@@ -81,88 +84,89 @@ class VramOrchestrator:
                     active_model=active_model,
                     base_url=p.get_base_url(),
                     models_count=models_count,
+                    provider_mode=lc["provider_mode"],
+                    lifecycle_state=lc["lifecycle_state"],
+                    boot_progress=lc["boot_progress"],
+                    boot_label=lc["boot_label"],
+                    last_error=lc["last_error"],
+                    uptime_seconds=lc.get("uptime_seconds"),
                 )
             )
         return results
 
     async def get_vram_status(self) -> VramStatus:
-        vram = docker_manager.get_vram_usage()
+        from schemas.provider_schemas import LoadedModelEntry
+        from services.vram_manager import get_live_vram_metrics, vram_manager
+
+        vram = get_live_vram_metrics()
         total_mb = vram.get("total_mb", 4096.0)
         raw_used_mb = vram.get("used_mb", 0.0)
 
-        detected_provider = self.active_provider
-        detected_model = self.active_model
-
-        # Probe active providers dynamically to verify what model is really in VRAM
         providers = get_all_providers()
-        ollama_p = providers.get("ollama")
-        ollama_model = None
+        observed: List[Dict[str, Any]] = []
         ollama_vram_mb = 0.0
 
+        ollama_p = providers.get("ollama")
         if ollama_p:
             try:
                 base_url = await ollama_p._resolve_url()
                 async with httpx.AsyncClient(timeout=1.5) as client:
                     resp = await client.get(f"{base_url}/api/ps")
                     if resp.status_code == 200:
-                        data = resp.json()
-                        loaded = data.get("models", [])
-                        if loaded:
-                            ollama_model = loaded[0].get("name")
-                            vram_bytes = sum(m.get("size_vram", 0) for m in loaded)
-                            if vram_bytes > 0:
-                                ollama_vram_mb = round(vram_bytes / (1024 * 1024), 1)
-                            else:
-                                ollama_vram_mb = round(sum(m.get("size", 0) for m in loaded) / (1024 * 1024), 1)
+                        for pm in resp.json().get("models", []):
+                            m_name = pm.get("name")
+                            if not m_name:
+                                continue
+                            vbytes = pm.get("size_vram") or pm.get("size") or 0
+                            m_mb = round(vbytes / (1024 * 1024), 1)
+                            ollama_vram_mb += round((pm.get("size_vram") or 0) / (1024 * 1024), 1)
+                            observed.append({"provider": "ollama", "model": m_name, "vram_mb": m_mb})
             except Exception as e:
                 logger.debug(f"Error querying Ollama VRAM: {e}")
 
-        # Check containers
-        kobold_running = docker_manager.get_container_status("kultura-koboldcpp").get("running", False)
-        llamacpp_running = docker_manager.get_container_status("kultura-llamacpp").get("running", False)
-
-        if ollama_model:
-            detected_provider = "ollama"
-            detected_model = ollama_model
-        elif kobold_running:
-            detected_provider = "koboldcpp"
-            detected_model = self.active_model or "koboldcpp-model"
-        elif llamacpp_running:
-            detected_provider = "llamacpp"
-            detected_model = self.active_model or "llamacpp-model"
-        else:
-            # Check LM Studio
-            lm_p = providers.get("lmstudio")
-            if lm_p:
+        for spec in list_docker_providers():
+            eng_name = spec.id
+            if eng_name == "ollama" or not spec.container_name:
+                continue
+            if docker_manager.get_container_status(spec.container_name).get("running", False):
+                eng_model = None
                 try:
-                    async with httpx.AsyncClient(timeout=1.0) as client:
-                        resp = await client.get(f"{lm_p.get_base_url()}/v1/models")
-                        if resp.status_code == 200:
-                            for m in resp.json().get("data", []):
-                                if m.get("loaded", False):
-                                    detected_provider = "lmstudio"
-                                    detected_model = m.get("id")
-                                    break
+                    eng_models = await providers[eng_name].list_models()
+                    eng_model = next((m.name for m in eng_models if m.is_active), None)
+                except Exception:
+                    pass
+                observed.append({
+                    "provider": eng_name,
+                    "model": eng_model or (self.active_model if self.active_provider == eng_name else f"{eng_name}-model"),
+                    "vram_mb": 2500.0,
+                })
+
+        for ext_name in ("lmstudio", "jan"):
+            ext_p = providers.get(ext_name)
+            if ext_p:
+                try:
+                    for m in await ext_p.list_models():
+                        if m.is_active:
+                            observed.append({"provider": ext_name, "model": m.name, "vram_mb": 1500.0})
+                            break
                 except Exception:
                     pass
 
-        # Determine true VRAM usage
-        if not detected_provider:
+        synced = vram_manager.sync_observed(observed)
+        if not synced:
             self.active_provider = None
             self.active_model = None
             used_mb = 0.0
         else:
-            self.active_provider = detected_provider
-            self.active_model = detected_model
-            # If raw hardware nvidia-smi reported real memory > 60MB, use it (minus desktop baseline ~25MB)
+            newest = max(synced, key=lambda x: x["loaded_at"])
+            self.active_provider = self.active_provider or newest["provider"]
+            self.active_model = self.active_model or newest["model"]
             if raw_used_mb > 60:
                 used_mb = round(raw_used_mb - 25.0, 1)
             elif ollama_vram_mb > 0:
-                used_mb = ollama_vram_mb
-            elif kobold_running or llamacpp_running:
-                used_mb = 2500.0
+                used_mb = round(ollama_vram_mb, 1)
             else:
-                used_mb = raw_used_mb
+                used_mb = round(sum(float(x.get("vram_mb") or 0.0) for x in synced), 1)
 
         free_mb = max(0.0, total_mb - used_mb)
         pct = round((used_mb / total_mb) * 100, 1) if total_mb > 0 else 0.0
@@ -174,24 +178,25 @@ class VramOrchestrator:
             utilization_pct=pct,
             active_provider=self.active_provider,
             active_model=self.active_model,
+            loaded_models=[LoadedModelEntry(**entry) for entry in synced],
         )
 
     async def unload_all(self) -> bool:
-        """Evicts models across all engines and stops GPU containers to free VRAM."""
-        logger.info("Executing global VRAM eviction...")
-        providers = get_all_providers()
+        """Explicit VRAM Eject: evicts active models across engines and frees GPU memory."""
+        from services.vram_manager import vram_manager
 
-        # Step 1: Evict models from daemon providers
-        for p in providers.values():
+        logger.info("Executing explicit global VRAM eviction...")
+        for p in get_all_providers().values():
             try:
                 await p.unload()
             except Exception as e:
                 logger.debug(f"Unload error on {p.name}: {e}")
 
-        # Step 2: Stop GPU-competing containers
-        await docker_manager.stop_container("kultura-llamacpp", timeout=5)
-        await docker_manager.stop_container("kultura-koboldcpp", timeout=5)
+        for spec in list_docker_providers():
+            if spec.id != "ollama" and spec.container_name:
+                await docker_manager.stop_container(spec.container_name, timeout=5)
 
+        vram_manager.mark_unloaded()
         self.active_provider = None
         self.active_model = None
         logger.info("VRAM eviction complete. GPU memory freed.")
@@ -201,29 +206,57 @@ class VramOrchestrator:
         self, provider_name: str, model_name: str, mmproj: Optional[str] = None
     ) -> AsyncGenerator[Dict[str, Any], None]:
         """
-        Enforce mutual exclusion:
-        1. Evict and stop previous provider/model
-        2. Start requested provider / load model
-        3. Stream real-time lifecycle progress via SSE
+        Smart Co-Residency Loader:
+        1. Reuses resident weights without reload if (provider, model) is already loaded.
+        2. Queries live free VRAM; co-resides when free_vram >= estimated_vram + 300MB.
+        3. Only evicts oldest loaded model (LRU) when free_vram is insufficient.
         """
+        from services.vram_manager import vram_manager
+
         async with self._lock:
             target = get_provider(provider_name)
+            cur_vram = await self.get_vram_status()
+            already_resident = any(
+                m.provider == provider_name and m.model == model_name for m in cur_vram.loaded_models
+            )
+            if already_resident and await target.check_health():
+                self.active_provider = provider_name
+                self.active_model = model_name
+                self.touch()
+                yield {
+                    "step": "ready",
+                    "message": f"{model_name} is already active in VRAM",
+                    "provider": provider_name,
+                    "model": model_name,
+                }
+                return
 
-            # Check if this exact model is already loaded and healthy
-            if self.active_provider == provider_name and self.active_model == model_name:
-                if await target.check_health():
-                    yield {"step": "ready", "message": f"{model_name} is already active and ready in VRAM"}
-                    return
+            est_mb = await vram_manager.estimate_model_vram_mb(target, model_name)
+            evictions = vram_manager.plan_evictions(provider_name, model_name, est_mb, cur_vram.free_mb)
 
-            # Step 1: Evict and free VRAM
-            yield {
-                "step": "stopping_previous",
-                "message": "Zero-Waste VRAM Manager: Evicting previous models and stopping conflicting GPU containers...",
-            }
-            await self.unload_all()
-            await asyncio.sleep(0.5)
+            if evictions:
+                evicted_labels = [f"{e['model']} ({e['provider']})" for e in evictions]
+                yield {
+                    "step": "warning",
+                    "message": (
+                        f"Insufficient free VRAM ({cur_vram.free_mb:.0f} MB free, ~{est_mb + 300:.0f} MB needed). "
+                        f"LRU evicting: {', '.join(evicted_labels)}"
+                    ),
+                    "evicted": [e["model"] for e in evictions],
+                }
+                for ev in evictions:
+                    try:
+                        await get_provider(ev["provider"]).unload(ev["model"])
+                    except Exception as e:
+                        logger.debug(f"LRU unload notice ({ev['provider']}:{ev['model']}): {e}")
+                    vram_manager.mark_unloaded(ev["provider"], ev["model"])
+                await asyncio.sleep(0.4)
+            elif cur_vram.loaded_models:
+                yield {
+                    "step": "loading_weights_to_vram",
+                    "message": f"VRAM headroom OK ({cur_vram.free_mb:.0f} MB free) — co-residing {model_name}...",
+                }
 
-            # Step 2: Load target provider
             has_error = False
             async for progress in target.load(model_name, mmproj):
                 yield progress
@@ -234,22 +267,22 @@ class VramOrchestrator:
             if has_error:
                 return
 
-            # Verify health
             ready = await target.check_health()
             if ready:
+                vram_manager.mark_loaded(provider_name, model_name, est_mb)
                 self.active_provider = provider_name
                 self.active_model = model_name
                 self.touch()
                 yield {
                     "step": "ready",
-                    "message": f"{model_name} successfully loaded into GPU VRAM on {target.display_name}",
+                    "message": f"{model_name} active in GPU VRAM on {target.display_name}",
                     "provider": provider_name,
                     "model": model_name,
                 }
             else:
                 yield {
                     "step": "error",
-                    "message": f"Provider {target.display_name} is unreachable. Ensure the service is running.",
+                    "message": f"Provider {target.display_name} is unreachable. Start it in the Provider menu first.",
                     "provider": provider_name,
                     "model": model_name,
                 }
@@ -265,7 +298,7 @@ class VramOrchestrator:
                     if idle_sec > limit_sec:
                         logger.info(
                             f"Inactivity TTL reached ({idle_sec / 60:.1f} mins > {settings.AUTO_UNLOAD_MINUTES} mins). "
-                            f"Auto-unloading {self.active_model} from {self.active_provider} to preserve VRAM."
+                            f"Auto-unloading VRAM."
                         )
                         async with self._lock:
                             await self.unload_all()

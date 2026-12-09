@@ -1,22 +1,38 @@
+"""
+Kultura Docker Lifecycle Manager
+Resolves inference-engine containers by docker-compose labels (com.docker.compose.
+project / com.docker.compose.service) instead of hardcoded container names, so
+lookups keep working even if Compose assigns a project-prefixed name (e.g.
+"kultura-llamacpp-1"). Falls back to a direct name lookup when no compose
+project can be detected (e.g. plain `docker run`, restricted socket proxy).
+"""
+
 import asyncio
 import logging
+import os
 import shutil
 import subprocess
+import time
 from typing import Optional, Dict, Any
-from config import settings
+
+from core.config import settings
+from core.registry import list_docker_providers
 
 try:
     import docker
-    from docker.errors import NotFound, APIError
-    from docker.types import DeviceRequest
     DOCKER_AVAILABLE = True
 except ImportError:
     DOCKER_AVAILABLE = False
-    DeviceRequest = None  # type: ignore
-    NotFound = None  # type: ignore
-    APIError = None  # type: ignore
 
 logger = logging.getLogger("kultura.docker")
+
+_SELF_CONTAINER_CANDIDATES = ("kultura-gateway", "kultura", os.getenv("HOSTNAME", ""))
+# container_name -> compose_service, derived from the registry (never hardcoded here).
+_CONTAINER_TO_SERVICE: Dict[str, str] = {
+    spec.container_name: spec.compose_service
+    for spec in list_docker_providers()
+    if spec.container_name and spec.compose_service
+}
 
 
 class DockerManager:
@@ -24,18 +40,30 @@ class DockerManager:
 
     def __init__(self):
         self.client = None
+        self._compose_project: Optional[str] = None
+        self._discovery_cache: Dict[str, Dict[str, Any]] = {}
+        self._discovery_cached_at: float = 0.0
         self._init_client()
 
     def _init_client(self):
         if not DOCKER_AVAILABLE:
             return
-        try:
-            self.client = docker.from_env()
-            self.client.ping()
-            logger.info("Connected to Docker daemon successfully.")
-        except Exception as e:
-            logger.warning(f"Could not connect to Docker daemon: {e}. Container auto-management disabled.")
-            self.client = None
+        last_err = None
+        for factory in (
+            lambda: docker.from_env(),
+            lambda: docker.DockerClient(base_url="tcp://docker-socket-proxy:2375"),
+        ):
+            try:
+                cli = factory()
+                cli.ping()
+                self.client = cli
+                self._compose_project = self._detect_compose_project()
+                logger.info(f"Connected to Docker daemon successfully (compose project: {self._compose_project}).")
+                return
+            except Exception as e:
+                last_err = e
+        logger.warning(f"Could not connect to Docker daemon: {last_err}. Container auto-management disabled.")
+        self.client = None
 
     def is_available(self) -> bool:
         return self.client is not None
@@ -49,12 +77,58 @@ class DockerManager:
         except Exception:
             return False
 
-    def get_container_status(self, container_name: str) -> Dict[str, Any]:
-        """Check if container exists and is running."""
+    def _detect_compose_project(self) -> Optional[str]:
+        if settings.COMPOSE_PROJECT_NAME:
+            return settings.COMPOSE_PROJECT_NAME
+        for cid in _SELF_CONTAINER_CANDIDATES:
+            if not cid:
+                continue
+            try:
+                c = self.client.containers.get(cid)
+                proj = c.labels.get("com.docker.compose.project")
+                if proj:
+                    return proj
+            except Exception:
+                pass
+        return None
+
+    def _discover_services(self) -> Dict[str, Dict[str, Any]]:
+        """Return {compose_service_or_custom_label: container_attrs} for the live project, cached briefly."""
+        now = time.time()
+        if now - self._discovery_cached_at < settings.DOCKER_LABEL_CACHE_TTL_S:
+            return self._discovery_cache
+        discovered: Dict[str, Dict[str, Any]] = {}
+        if self.client and self._compose_project:
+            try:
+                filters = {"label": [f"com.docker.compose.project={self._compose_project}"]}
+                for c in self.client.containers.list(all=True, filters=filters):
+                    service = c.labels.get("com.docker.compose.service") or c.labels.get("kultura.provider.id")
+                    if service:
+                        discovered[service] = c.attrs
+            except Exception as e:
+                logger.debug(f"Compose label discovery failed: {e}")
+        self._discovery_cache = discovered
+        self._discovery_cached_at = now
+        return discovered
+
+    def invalidate_discovery(self) -> None:
+        """Force the next lookup to re-query live container state (call after start/stop/recreate)."""
+        self._discovery_cached_at = 0.0
+
+    def _resolve_live_name(self, container_ref: str) -> str:
+        service = _CONTAINER_TO_SERVICE.get(container_ref)
+        if service:
+            attrs = self._discover_services().get(service)
+            if attrs:
+                return attrs.get("Name", "").lstrip("/") or container_ref
+        return container_ref
+
+    def get_container_status(self, container_ref: str) -> Dict[str, Any]:
+        """Check if a provider's container exists and is running, resolved dynamically."""
         if not self.client:
             return {"exists": False, "running": False, "status": "unknown"}
         try:
-            container = self.client.containers.get(container_name)
+            container = self.client.containers.get(self._resolve_live_name(container_ref))
             return {
                 "exists": True,
                 "running": container.status == "running",
@@ -63,243 +137,53 @@ class DockerManager:
         except Exception:
             return {"exists": False, "running": False, "status": "stopped"}
 
-    async def stop_container(self, container_name: str, timeout: int = 10) -> bool:
+    async def stop_container(self, container_ref: str, timeout: int = 10) -> bool:
         """Stop a container if it is running."""
         if not self.client:
             return False
+        name = self._resolve_live_name(container_ref)
         try:
             loop = asyncio.get_running_loop()
             try:
-                container = await loop.run_in_executor(None, self.client.containers.get, container_name)
+                container = await loop.run_in_executor(None, self.client.containers.get, name)
             except Exception as e:
-                # Container does not exist yet; nothing to stop
                 if "404" in str(e) or "NotFound" in type(e).__name__:
                     return True
                 raise e
 
             if container.status == "running":
-                logger.info(f"Stopping container: {container_name}")
+                logger.info(f"Stopping container: {name}")
                 await loop.run_in_executor(None, lambda: container.stop(timeout=timeout))
-                logger.info(f"Container stopped: {container_name}")
+                logger.info(f"Container stopped: {name}")
             return True
         except Exception as e:
-            logger.debug(f"Stop container {container_name} notice: {e}")
+            logger.debug(f"Stop container {name} notice: {e}")
             return False
+        finally:
+            self.invalidate_discovery()
 
-    async def start_container(self, container_name: str) -> bool:
+    async def start_container(self, container_ref: str) -> bool:
         """Start an existing container."""
         if not self.client:
             return False
+        name = self._resolve_live_name(container_ref)
         try:
             loop = asyncio.get_running_loop()
-            container = await loop.run_in_executor(None, self.client.containers.get, container_name)
+            container = await loop.run_in_executor(None, self.client.containers.get, name)
             if container.status != "running":
-                logger.info(f"Starting container: {container_name}")
+                logger.info(f"Starting container: {name}")
                 await loop.run_in_executor(None, container.start)
-                logger.info(f"Container started: {container_name}")
+                logger.info(f"Container started: {name}")
             return True
         except Exception as e:
-            logger.warning(f"Failed to start container {container_name}: {e}")
+            logger.warning(f"Failed to start container {name}: {e}")
             return False
+        finally:
+            self.invalidate_discovery()
 
-    def _get_host_models_dir(self) -> str:
-        import os
-        host_dir = os.getenv("HOST_MODELS_DIR")
-        if host_dir:
-            return host_dir
-        if self.client:
-            try:
-                for c_id in ["kultura", "kultura-gateway", os.getenv("HOSTNAME", "")]:
-                    if not c_id:
-                        continue
-                    try:
-                        c = self.client.containers.get(c_id)
-                        for m in c.attrs.get("Mounts", []):
-                            if m.get("Destination") == "/models":
-                                return m.get("Source", "/models")
-                    except Exception:
-                        pass
-            except Exception:
-                pass
-        return settings.MODELS_DIR
-
-    def _get_network(self) -> Optional[str]:
-        import os
-        if self.client:
-            # Inspect own container NetworkSettings using CONTAINERS=1 (works even when NETWORKS=0 on socket proxy)
-            for c_id in ["kultura-gateway", "kultura", os.getenv("HOSTNAME", "")]:
-                if not c_id:
-                    continue
-                try:
-                    c = self.client.containers.get(c_id)
-                    nets = list((c.attrs.get("NetworkSettings", {}).get("Networks") or {}).keys())
-                    preferred = next((n for n in nets if "kultura-net" in n), None)
-                    if preferred:
-                        return preferred
-                    non_default = next((n for n in nets if n not in ("bridge", "host", "none")), None)
-                    if non_default:
-                        return non_default
-                except Exception:
-                    pass
-
-            for net_name in ("ai_inference_kultura-net", "kultura_kultura-net", "kultura-net"):
-                try:
-                    self.client.networks.get(net_name)
-                    return net_name
-                except Exception:
-                    pass
-        return "bridge"
-
-    async def restart_llamacpp_with_model(self, model_file: str, mmproj_file: Optional[str] = None):
-        """
-        Restart or recreate the llamacpp container with the target GGUF model and optional mmproj.
-        Uses local CUDA llama-server inside Docker container with direct device mapping.
-        """
-        import os
-        container_name = "kultura-llamacpp"
-        if not self.client:
-            return False, "Docker daemon not reachable"
-
-        image_name = "ghcr.io/ggml-org/llama.cpp:server-cuda"
-        if not self.has_image(image_name):
-            if self.has_image("kultura-ollama:local"):
-                image_name = "kultura-ollama:local"
-            else:
-                return False, f"Engine image {image_name} not found locally."
-
-        try:
-            loop = asyncio.get_running_loop()
-            cmd_args = [
-                "-m", f"/models/{model_file}",
-                "--host", "0.0.0.0",
-                "--port", "8080",
-                "-ngl", "99",
-                "-c", "2048",
-                "--jinja",
-            ]
-            if mmproj_file:
-                cmd_args.extend(["--mmproj", f"/models/{mmproj_file}"])
-
-            try:
-                container = await loop.run_in_executor(None, self.client.containers.get, container_name)
-                logger.info(f"Recreating {container_name} with model: {model_file}")
-                await loop.run_in_executor(None, lambda: container.remove(force=True))
-            except Exception:
-                pass
-
-            devices = []
-            for dev in ["/dev/nvidia0", "/dev/nvidiactl", "/dev/nvidia-uvm"]:
-                if os.path.exists(dev):
-                    devices.append(f"{dev}:{dev}:rwm")
-
-            mounts = {
-                self._get_host_models_dir(): {'bind': '/models', 'mode': 'ro'}
-            }
-            if os.path.exists("/usr/lib/x86_64-linux-gnu/libcuda.so.1"):
-                mounts["/usr/lib/x86_64-linux-gnu/libcuda.so.1"] = {"bind": "/usr/lib/x86_64-linux-gnu/libcuda.so.1", "mode": "ro"}
-            if os.path.exists("/usr/lib/x86_64-linux-gnu/libnvidia-ml.so.1"):
-                mounts["/usr/lib/x86_64-linux-gnu/libnvidia-ml.so.1"] = {"bind": "/usr/lib/x86_64-linux-gnu/libnvidia-ml.so.1", "mode": "ro"}
-
-            ports = {'8080/tcp': 8080}
-            net = self._get_network()
-
-            def _run():
-                run_kwargs = dict(
-                    image=image_name,
-                    name=container_name,
-                    entrypoint="/usr/local/lib/ollama/llama-server",
-                    command=cmd_args,
-                    volumes=mounts,
-                    ports=ports,
-                    detach=True,
-                )
-                if devices:
-                    run_kwargs["devices"] = devices
-                if net:
-                    run_kwargs["network"] = net
-                return self.client.containers.run(**run_kwargs)
-
-            await loop.run_in_executor(None, _run)
-            logger.info(f"Successfully launched {container_name} with {model_file}")
-            return True, None
-        except Exception as e:
-            logger.warning(f"Error launching llamacpp container: {e}")
-            return False, str(e)
-
-    async def restart_koboldcpp_with_model(self, model_file: str, mmproj_file: Optional[str] = None) -> bool:
-        """
-        Restart or recreate koboldcpp container with target GGUF model on port 5001.
-        """
-        import os
-        container_name = "kultura-koboldcpp"
-        if not self.client:
-            return False
-
-        image_name = "ghcr.io/ggml-org/llama.cpp:server-cuda"
-        if not self.has_image(image_name):
-            if self.has_image("kultura-ollama:local"):
-                image_name = "kultura-ollama:local"
-            elif self.has_image("ghcr.io/lostruins/koboldcpp:latest"):
-                image_name = "ghcr.io/lostruins/koboldcpp:latest"
-
-        try:
-            loop = asyncio.get_running_loop()
-            cmd_args = [
-                "-m", f"/models/{model_file}",
-                "--host", "0.0.0.0",
-                "--port", "5001",
-                "-ngl", "99",
-                "-c", "2048",
-                "--jinja",
-            ]
-            if mmproj_file:
-                cmd_args.extend(["--mmproj", f"/models/{mmproj_file}"])
-
-            try:
-                container = await loop.run_in_executor(None, self.client.containers.get, container_name)
-                logger.info(f"Recreating {container_name} with model: {model_file}")
-                await loop.run_in_executor(None, lambda: container.remove(force=True))
-            except Exception:
-                pass
-
-            devices = []
-            for dev in ["/dev/nvidia0", "/dev/nvidiactl", "/dev/nvidia-uvm"]:
-                if os.path.exists(dev):
-                    devices.append(f"{dev}:{dev}:rwm")
-
-            mounts = {
-                self._get_host_models_dir(): {'bind': '/models', 'mode': 'ro'}
-            }
-            if os.path.exists("/usr/lib/x86_64-linux-gnu/libcuda.so.1"):
-                mounts["/usr/lib/x86_64-linux-gnu/libcuda.so.1"] = {"bind": "/usr/lib/x86_64-linux-gnu/libcuda.so.1", "mode": "ro"}
-            if os.path.exists("/usr/lib/x86_64-linux-gnu/libnvidia-ml.so.1"):
-                mounts["/usr/lib/x86_64-linux-gnu/libnvidia-ml.so.1"] = {"bind": "/usr/lib/x86_64-linux-gnu/libnvidia-ml.so.1", "mode": "ro"}
-
-            ports = {'5001/tcp': 5001}
-            net = self._get_network()
-
-            def _run():
-                run_kwargs = dict(
-                    image=image_name,
-                    name=container_name,
-                    entrypoint="/usr/local/lib/ollama/llama-server",
-                    command=cmd_args,
-                    volumes=mounts,
-                    ports=ports,
-                    detach=True,
-                )
-                if devices:
-                    run_kwargs["devices"] = devices
-                if net:
-                    run_kwargs["network"] = net
-                return self.client.containers.run(**run_kwargs)
-
-            await loop.run_in_executor(None, _run)
-            logger.info(f"Successfully launched {container_name} with {model_file}")
-            return True
-        except Exception as e:
-            logger.warning(f"Error launching koboldcpp container: {e}")
-            return False
+    @property
+    def compose_project(self) -> Optional[str]:
+        return self._compose_project
 
     @staticmethod
     def get_vram_usage() -> Dict[str, float]:

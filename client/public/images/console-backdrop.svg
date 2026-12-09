@@ -1,0 +1,78 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 900" preserveAspectRatio="xMidYMid slice">
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="52%" stop-color="#7DD3FC"/>
+      <stop offset="100%" stop-color="#FEF08A"/>
+    </linearGradient>
+    <pattern id="mosaicGrid" width="40" height="40" patternUnits="userSpaceOnUse">
+      <rect width="40" height="40" fill="none" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="1"/>
+      <rect x="2" y="2" width="16" height="16" fill="#FFFFFF" fill-opacity="0.06"/>
+      <rect x="20" y="20" width="16" height="16" fill="#000000" fill-opacity="0.03"/>
+    </pattern>
+  </defs>
+
+  <!-- Base atmospheric sky gradient -->
+  <rect width="800" height="900" fill="url(#sky)"/>
+
+  <!-- Warm sun-yellow mosaic cluster -->
+  <g>
+    <rect x="520" y="60" width="220" height="220" rx="20" fill="#FDE047" fill-opacity="0.35"/>
+    <rect x="560" y="100" width="140" height="140" rx="14" fill="#FACC15" fill-opacity="0.65"/>
+    <rect x="600" y="140" width="60" height="60" fill="#FB923C"/>
+    <rect x="560" y="140" width="40" height="40" fill="#FDE047"/>
+    <rect x="660" y="160" width="40" height="40" fill="#FBBF24"/>
+  </g>
+
+  <!-- Crisp geometric cloud mosaic tiles -->
+  <g fill="#FFFFFF" fill-opacity="0.72">
+    <rect x="80" y="120" width="80" height="40"/>
+    <rect x="120" y="80" width="120" height="40"/>
+    <rect x="160" y="120" width="120" height="40"/>
+    <rect x="340" y="180" width="80" height="40" fill-opacity="0.55"/>
+    <rect x="380" y="140" width="80" height="40" fill-opacity="0.45"/>
+  </g>
+
+  <!-- Sky pixel variation accents -->
+  <g fill-opacity="0.35">
+    <rect x="40" y="40" width="40" height="40" fill="#60A5FA"/>
+    <rect x="240" y="40" width="40" height="40" fill="#BAE6FD"/>
+    <rect x="400" y="80" width="40" height="40" fill="#93C5FD"/>
+    <rect x="480" y="240" width="40" height="40" fill="#FDE68A"/>
+    <rect x="120" y="280" width="40" height="40" fill="#7DD3FC"/>
+  </g>
+
+  <!-- Distant azure/teal ridge tiles -->
+  <g fill="#0EA5E9" fill-opacity="0.42">
+    <rect x="0" y="420" width="200" height="120"/>
+    <rect x="160" y="380" width="240" height="160"/>
+    <rect x="360" y="420" width="200" height="120"/>
+    <rect x="520" y="360" width="280" height="180"/>
+  </g>
+
+  <!-- Emerald & sage meadow mosaic horizon -->
+  <g>
+    <rect x="0" y="520" width="800" height="160" fill="#34D399"/>
+    <rect x="0" y="520" width="160" height="80" fill="#6EE7B7"/>
+    <rect x="160" y="560" width="120" height="80" fill="#10B981"/>
+    <rect x="280" y="520" width="160" height="40" fill="#A7F3D0"/>
+    <rect x="440" y="520" width="200" height="80" fill="#34D399"/>
+    <rect x="640" y="520" width="160" height="120" fill="#10B981"/>
+    <rect x="520" y="560" width="120" height="80" fill="#FDE047" fill-opacity="0.45"/>
+  </g>
+
+  <!-- Deep emerald foreground landscape blocks -->
+  <g>
+    <rect x="0" y="640" width="800" height="260" fill="#059669"/>
+    <rect x="0" y="680" width="200" height="220" fill="#047857"/>
+    <rect x="200" y="640" width="160" height="120" fill="#10B981"/>
+    <rect x="360" y="720" width="200" height="180" fill="#047857"/>
+    <rect x="560" y="680" width="240" height="220" fill="#065F46"/>
+    <rect x="120" y="760" width="80" height="80" fill="#34D399" fill-opacity="0.5"/>
+    <rect x="440" y="640" width="80" height="80" fill="#34D399" fill-opacity="0.65"/>
+    <rect x="640" y="760" width="80" height="80" fill="#10B981" fill-opacity="0.5"/>
+  </g>
+
+  <!-- Subtle crisp pixel mosaic texture overlay -->
+  <rect width="800" height="900" fill="url(#mosaicGrid)"/>
+</svg>

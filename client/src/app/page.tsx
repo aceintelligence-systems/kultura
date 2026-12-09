@@ -2,15 +2,14 @@
 
 import { useState, useCallback } from "react";
 import { AuthModal } from "@/components/auth-modal";
-import { AuthProvider, useAuth } from "@/context/auth-context";
-import { AuthorizationProvider } from "@/context/authorization-context";
+import { useAuth } from "@/context/auth-context";
 import { WorkspaceShell, type WorkspaceView } from "@/components/workspace-shell";
 import { LandingPage } from "@/components/landing/landing-page";
 import { useWorkspaceSessions } from "@/hooks/use-workspace-sessions";
 import type { ChatSession } from "@/types/chat";
 
-function HomeContent() {
-  const { user, loading, refreshUser, openAuthModal } = useAuth();
+export default function Home() {
+  const { user, loading, refreshUser } = useAuth();
   const [activeView, setActiveView] = useState<WorkspaceView>("chat");
   const [hubPreselectedProvider, setHubPreselectedProvider] = useState("ollama");
 
@@ -43,53 +42,49 @@ function HomeContent() {
   }
 
   if (!user) {
-    return <LandingPage onOpenConsole={openAuthModal} consoleLabel="Open Console" />;
+    return <LandingPage consoleHref="/login" consoleLabel="Open Console" />;
   }
 
   return (
-    <WorkspaceShell
-      user={user}
-      onRefreshUser={refreshUser}
-      sessions={ws.sessions}
-      activeSessionId={ws.activeSessionId}
-      activeView={activeView}
-      onSelectView={setActiveView}
-      onNewChat={handleNewChat}
-      onOpenSession={handleOpenSession}
-      onDeleteSession={ws.handleDeleteSession}
-      activeDownloadsCount={ws.activeDownloadsCount}
-      selectedProvider={ws.selectedProvider}
-      onSelectProvider={ws.setSelectedProvider}
-      selectedModel={ws.selectedModel}
-      onSelectModel={ws.setSelectedModel}
-      isModelReady={ws.isModelReady}
-      setIsModelReady={ws.setIsModelReady}
-      onOpenHub={handleOpenHub}
-      modelRefreshKey={ws.modelRefreshKey}
-      hubPreselectedProvider={hubPreselectedProvider}
-      onModelDownloaded={ws.bumpModelRefresh}
-      isActive={ws.chat.isActive}
-      messages={ws.chat.messages}
-      onDeleteMessage={ws.chat.deleteMessage}
-      onSend={ws.chat.sendMessage}
-      onStop={ws.chat.stopGenerating}
-      onAddFile={ws.chat.addAttachment}
-      onRemoveFile={ws.chat.removeAttachment}
-      attachments={ws.chat.attachments}
-      isGenerating={ws.chat.isGenerating}
-      settings={ws.chat.settings}
-      onUpdateSettings={ws.chat.updateSettings}
-    />
-  );
-}
-
-export default function Home() {
-  return (
-    <AuthProvider>
-      <AuthorizationProvider>
-        <HomeContent />
-        <AuthModal isMandatory={false} />
-      </AuthorizationProvider>
-    </AuthProvider>
+    <>
+      <WorkspaceShell
+        user={user}
+        onRefreshUser={refreshUser}
+        sessions={ws.sessions}
+        activeSessionId={ws.activeSessionId}
+        activeView={activeView}
+        onSelectView={setActiveView}
+        onNewChat={handleNewChat}
+        onOpenSession={handleOpenSession}
+        onDeleteSession={ws.handleDeleteSession}
+        activeDownloadsCount={ws.activeDownloadsCount}
+        selectedProvider={ws.selectedProvider}
+        onSelectProvider={ws.setSelectedProvider}
+        selectedModel={ws.selectedModel}
+        onSelectModel={ws.setSelectedModel}
+        isModelReady={ws.isModelReady}
+        setIsModelReady={ws.setIsModelReady}
+        onOpenHub={handleOpenHub}
+        modelRefreshKey={ws.modelRefreshKey}
+        hubPreselectedProvider={hubPreselectedProvider}
+        onModelDownloaded={ws.bumpModelRefresh}
+        isActive={ws.chat.isActive}
+        messages={ws.chat.messages}
+        onEditMessage={ws.editPromptAndRegenerate}
+        onSend={ws.chat.sendMessage}
+        onStop={ws.chat.stopGenerating}
+        onAddFile={ws.chat.addAttachment}
+        onRemoveFile={ws.chat.removeAttachment}
+        attachments={ws.chat.attachments}
+        isGenerating={ws.chat.isGenerating}
+        settings={ws.chat.settings}
+        onUpdateSettings={ws.chat.updateSettings}
+        onCompactSession={ws.compactSession}
+        isCompacting={ws.isCompacting}
+        compactStatus={ws.compactStatus}
+        compactError={ws.compactError}
+      />
+      <AuthModal isMandatory={false} />
+    </>
   );
 }

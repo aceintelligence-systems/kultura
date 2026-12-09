@@ -4,7 +4,7 @@ import React, { useState } from "react";
 import { SHOWCASE_WORKLOADS, ShowcaseTabId } from "@/lib/showcase-data";
 import { ShowcaseScreenshotStage } from "./showcase-stage";
 
-export function LandingShowcase({ onOpenConsole }: { onOpenConsole: () => void }) {
+export function LandingShowcase({ consoleHref = "/login" }: { consoleHref?: string }) {
   const [activeTab, setActiveTab] = useState<ShowcaseTabId>("chat");
   const currentItem =
     SHOWCASE_WORKLOADS.find((w) => w.id === activeTab) ?? SHOWCASE_WORKLOADS[0];
@@ -48,7 +48,7 @@ export function LandingShowcase({ onOpenConsole }: { onOpenConsole: () => void }
         </div>
 
         <div className="rounded-3xl border border-[#E5E7EB] bg-white p-4 sm:p-6">
-          <ShowcaseScreenshotStage item={currentItem} onOpenConsole={onOpenConsole} />
+          <ShowcaseScreenshotStage item={currentItem} consoleHref={consoleHref} />
         </div>
       </div>
     </section>

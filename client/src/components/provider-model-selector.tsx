@@ -15,7 +15,9 @@ interface Props {
   isModelReady: boolean;
   setIsModelReady: (ready: boolean) => void;
   onOpenHub?: (provider?: string) => void;
+  onModelsChange?: (models: import("@/types/provider").ModelInfo[]) => void;
   refreshKey?: number;
+  enabled?: boolean;
 }
 
 export function ProviderModelSelector({
@@ -26,10 +28,13 @@ export function ProviderModelSelector({
   isModelReady: _isModelReady,
   setIsModelReady,
   onOpenHub,
+  onModelsChange,
   refreshKey = 0,
+  enabled = true,
 }: Props) {
   const { can } = useAuthorization();
   const canLoadModels = can("models:load");
+  const canManageProviders = can("providers:manage");
   const state = useProviderSelector({
     selectedProvider,
     selectedModel,
@@ -38,17 +43,29 @@ export function ProviderModelSelector({
     setIsModelReady,
     refreshKey,
     canLoadModels,
+    canManageProviders,
+    onModelsChange,
+    enabled,
   });
 
   const currentProviderObj = state.providers.find((p) => p.name === selectedProvider);
-  const isProviderOffline = currentProviderObj ? currentProviderObj.status === "offline" : false;
+  const liveSelectedState =
+    state.eventsByProvider[selectedProvider]?.lifecycle_state ||
+    currentProviderObj?.lifecycle_state ||
+    (currentProviderObj?.status === "running" ? "online" : "offline");
+  const isProviderOffline = liveSelectedState !== "online";
   const statusColor =
-    currentProviderObj?.status === "running"
+    liveSelectedState === "online"
       ? "#10B981"
-      : currentProviderObj?.status === "standby"
-      ? "#F59E0B"
-      : "#7A766E";
+      : liveSelectedState === "starting" || liveSelectedState === "stopping"
+        ? "#F59E0B"
+        : liveSelectedState === "error"
+          ? "#EF4444"
+          : "#7A766E";
   const selectedLabel = PROVIDERS.find((p) => p.id === selectedProvider)?.label || selectedProvider;
+  const loadedModelsForProvider = (state.vram?.loaded_models || [])
+    .filter((m) => m.provider === selectedProvider)
+    .map((m) => m.model);
 
   return (
     <>
@@ -62,7 +79,11 @@ export function ProviderModelSelector({
             selectedLabel={selectedLabel}
             statusColor={statusColor}
             providers={state.providers}
+            eventsByProvider={state.eventsByProvider}
+            canManageProviders={canManageProviders}
+            canLoadModels={canLoadModels}
             onSwitchProvider={state.handleSwitchProvider}
+            onToggleProviderPower={state.toggleProvider}
           />
           <ModelDropdown
             modelRef={state.modelRef}
@@ -74,6 +95,7 @@ export function ProviderModelSelector({
             selectedLabel={selectedLabel}
             currentProviderObj={currentProviderObj}
             models={state.models}
+            loadedModelsForProvider={loadedModelsForProvider}
             onSwitchModel={state.handleSwitchModel}
             onCloseAndOpenHub={() => { state.setModelOpen(false); onOpenHub?.(selectedProvider); }}
           />
@@ -99,6 +121,15 @@ export function ProviderModelSelector({
           onUnload={state.handleUnload}
         />
       </div>
+
+      {state.lruNotice && (
+        <div className="px-4 py-1.5 bg-amber-50 border-b border-amber-200 text-amber-800 text-[11px] font-medium flex items-center justify-between gap-2">
+          <span>{state.lruNotice}</span>
+          <button type="button" onClick={state.dismissLruNotice} className="underline cursor-pointer">
+            Dismiss
+          </button>
+        </div>
+      )}
 
       <ProviderHealthModal
         isOpen={state.healthModalOpen}

@@ -2,7 +2,7 @@
 MCP (Model Context Protocol) Tool Gateway Router
 - /api/mcp/status: MCP Gateway sidecar status & offline mode indicator
 - /api/mcp/tools: Discover available MCP tools (outbound tools filtered if KULTURA_OFFLINE=true)
-- /api/mcp/execute: Execute an MCP tool call
+- /api/mcp/execute: Execute an MCP tool call with RBAC, rate limits, and audit logging
 """
 
 from typing import Any
@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field
 
 from models import UserModel
 from services.auth import get_current_user
+from services.mcp_guard import RateLimitExceeded
 from services.mcp_service import mcp_service
 
 router = APIRouter(prefix="/api/mcp", tags=["mcp"])
@@ -23,13 +24,11 @@ class McpExecuteRequest(BaseModel):
 
 @router.get("/status")
 async def get_mcp_status(current_user: UserModel = Depends(get_current_user)):
-    """Check MCP Gateway connectivity and air-gap status."""
     return await mcp_service.get_status()
 
 
 @router.get("/tools")
 async def list_mcp_tools(current_user: UserModel = Depends(get_current_user)):
-    """List available MCP tools."""
     tools = await mcp_service.list_tools()
     return {"tools": tools, "count": len(tools)}
 
@@ -39,12 +38,15 @@ async def execute_mcp_tool(
     req: McpExecuteRequest,
     current_user: UserModel = Depends(get_current_user),
 ):
-    """Execute an MCP tool call via the MCP Gateway."""
     try:
-        result = await mcp_service.execute_tool(req.tool_name, req.arguments)
+        result = await mcp_service.execute_tool(req.tool_name, req.arguments, user_id=current_user.id)
         return {"tool_name": req.tool_name, "result": result}
+    except RateLimitExceeded as e:
+        raise HTTPException(status_code=429, detail=str(e))
     except PermissionError as e:
         raise HTTPException(status_code=403, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
     except RuntimeError as e:
         raise HTTPException(status_code=503, detail=str(e))
     except Exception as e:

@@ -6,10 +6,21 @@ export interface FileAttachment {
   size: number;
   type: string;
   data?: string; // base64 string or data URL
+  imageId?: string;
+  imageUrl?: string;
+  width?: number;
+  height?: number;
+  estimatedVisionTokens?: number;
+  extractedText?: string;
+  fileId?: string;
+  status?: "uploading" | "ready" | "failed";
+  chunkCount?: number;
+  errorMessage?: string;
 }
 
 export interface WebSource {
   index: number;
+  type?: "web" | "document";
   title: string;
   url: string;
   domain: string;
@@ -49,6 +60,7 @@ export interface Message {
   searchNotice?: string;
   responseTimeMs?: number;
   tokenCount?: number;
+  promptTokens?: number;
   tokPerSec?: number;
   ttftMs?: number;
   thinkingTokens?: number;
@@ -82,5 +94,19 @@ export interface ChatInferenceSettings {
   temperature: number;
   repeat_penalty: number;
   max_tokens: number;
+  num_ctx?: number | null;
   web_search?: boolean;
+  use_knowledge_base?: boolean;
+}
+
+export interface CompactSessionResult {
+  session_id: string;
+  before_messages: number;
+  after_messages: number;
+  before_tokens: number;
+  after_tokens: number;
+  saved_tokens: number;
+  method: "llm" | "extractive";
+  summary: string;
+  messages: Message[];
 }

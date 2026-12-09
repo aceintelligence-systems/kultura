@@ -22,10 +22,24 @@ interface ThinkingBlockProps {
 }
 
 export function ThinkingBlock({ steps = [], thinkingText = "", isThinking, durationMs }: ThinkingBlockProps) {
-  const [expanded, setExpanded] = useState(true);
+  const [expanded, setExpanded] = useState(isThinking);
   const [liveDuration, setLiveDuration] = useState(durationMs);
   const startRef = useRef<number | null>(null);
   const contentRef = useRef<HTMLDivElement>(null);
+  const wasThinkingRef = useRef(isThinking);
+  const userToggledRef = useRef(false);
+  const isAtBottomRef = useRef(true);
+
+  useEffect(() => {
+    if (isThinking && !wasThinkingRef.current) {
+      userToggledRef.current = false;
+      isAtBottomRef.current = true;
+      setExpanded(true);
+    } else if (!isThinking && wasThinkingRef.current && !userToggledRef.current) {
+      setExpanded(false);
+    }
+    wasThinkingRef.current = isThinking;
+  }, [isThinking]);
 
   useEffect(() => {
     if (isThinking) {
@@ -41,20 +55,21 @@ export function ThinkingBlock({ steps = [], thinkingText = "", isThinking, durat
   }, [isThinking, durationMs]);
 
   useEffect(() => {
-    if (isThinking && contentRef.current) {
-      const el = contentRef.current;
-      if (el.scrollHeight - el.scrollTop - el.clientHeight < 60) {
-        el.scrollTop = el.scrollHeight;
-      }
+    if (isThinking && expanded && isAtBottomRef.current && contentRef.current) {
+      contentRef.current.scrollTop = contentRef.current.scrollHeight;
     }
-  }, [isThinking, thinkingText]);
+  }, [isThinking, expanded, thinkingText]);
 
   const hasContent = steps.length > 0 || (thinkingText && thinkingText.trim().length > 0);
   if (!hasContent && !isThinking) return null;
 
   const displayMs = durationMs > 0 ? durationMs : liveDuration;
   const seconds = (displayMs / 1000).toFixed(1);
-  const label = isThinking ? `Thinking... ${seconds}s` : `Thought for ${seconds}s`;
+  const label = isThinking
+    ? `Thinking for ${seconds}s...`
+    : expanded
+      ? `Thought for ${seconds}s`
+      : `Thought for ${seconds}s — Click to expand`;
 
   return (
     <div
@@ -62,7 +77,11 @@ export function ThinkingBlock({ steps = [], thinkingText = "", isThinking, durat
       style={{ borderColor: "var(--border-subtle)", backgroundColor: "var(--bg-surface)" }}
     >
       <button
-        onClick={() => setExpanded((p) => !p)}
+        type="button"
+        onClick={() => {
+          userToggledRef.current = true;
+          setExpanded((p) => !p);
+        }}
         className="flex items-center gap-2.5 w-full px-3.5 py-2 text-left transition-colors hover:bg-[var(--bg-elevated)] cursor-pointer"
       >
         <span style={{ color: "var(--text-muted)" }}>
@@ -80,6 +99,10 @@ export function ThinkingBlock({ steps = [], thinkingText = "", isThinking, durat
       {expanded && (
         <div
           ref={contentRef}
+          onScroll={() => {
+            const el = contentRef.current;
+            if (el) isAtBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 40;
+          }}
           className="px-4 py-3 max-h-80 overflow-y-auto border-t"
           style={{ borderColor: "var(--border-subtle)", backgroundColor: "var(--bg-canvas)" }}
         >

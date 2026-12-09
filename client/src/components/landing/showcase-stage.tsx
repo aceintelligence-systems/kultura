@@ -1,13 +1,14 @@
 import React from "react";
+import Link from "next/link";
 import { ArrowUpRight } from "lucide-react";
 import { ShowcaseWorkloadItem } from "@/lib/showcase-data";
 
 export function ShowcaseScreenshotStage({
   item,
-  onOpenConsole,
+  consoleHref = "/login",
 }: {
   item: ShowcaseWorkloadItem;
-  onOpenConsole: () => void;
+  consoleHref?: string;
 }) {
   return (
     <div className="space-y-5">
@@ -31,14 +32,13 @@ export function ShowcaseScreenshotStage({
                 {spec}
               </span>
             ))}
-            <button
-              type="button"
-              onClick={onOpenConsole}
-              className="inline-flex items-center gap-1 rounded-full bg-[#1E2033] px-4 py-1.5 text-xs font-medium text-white hover:bg-[#111322] transition-colors cursor-pointer"
+            <Link
+              href={consoleHref}
+              className="inline-flex items-center gap-1 rounded-full bg-[#1E2033] px-4 py-1.5 text-xs font-medium text-white hover:bg-[#111322] transition-colors"
             >
               Open Live Console
               <ArrowUpRight className="h-3.5 w-3.5" />
-            </button>
+            </Link>
           </div>
         </div>
         <p className="max-w-3xl text-sm leading-relaxed text-[#4B5563]">{item.summary}</p>

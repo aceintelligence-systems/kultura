@@ -78,18 +78,17 @@ def apply_sliding_window(
     messages: List[Dict[str, Any]],
     num_ctx: int = 2048,
     budget_ratio: float = 0.75,
+    summarize_dropped: bool = False,
 ) -> List[Dict[str, Any]]:
     """
     Enforces a token-budget sliding window estimating ~4 chars/token.
-    If total character length exceeds (num_ctx * budget_ratio * 4),
-    it keeps the system message (if present) and the most recent dialogue
-    turns that fit comfortably within the target context window.
+    Keeps the system message and the most recent dialogue turns fitting the budget.
+    When summarize_dropped=True, injects a compact recap of evicted turns into system_msg.
     """
     if not messages:
         return []
 
     max_char_budget = int(num_ctx * budget_ratio * 4)
-
     system_msg: Optional[Dict[str, Any]] = None
     dialogue_turns: List[Dict[str, Any]] = []
 
@@ -101,29 +100,44 @@ def apply_sliding_window(
 
     system_chars = len(system_msg.get("content", "")) if system_msg else 0
     available_chars = max(500, max_char_budget - system_chars)
+    total_dialogue_chars = sum(len(t.get("content", "")) for t in dialogue_turns)
+    summary_reserve = 450 if (summarize_dropped and total_dialogue_chars > available_chars) else 0
+    effective_available = max(500, available_chars - summary_reserve)
 
-    # Keep dialogue turns from newest to oldest until budget is exhausted
     retained_turns: List[Dict[str, Any]] = []
     current_chars = 0
-
     for turn in reversed(dialogue_turns):
         turn_len = len(turn.get("content", ""))
-        if retained_turns and (current_chars + turn_len > available_chars):
+        if retained_turns and (current_chars + turn_len > effective_available):
             break
         retained_turns.append(turn)
         current_chars += turn_len
 
     retained_turns.reverse()
-
-    # Ensure the retained dialogue still starts with a user turn
+    dropped_count = max(0, len(dialogue_turns) - len(retained_turns))
     while retained_turns and retained_turns[0]["role"] != "user":
         retained_turns.pop(0)
+        dropped_count += 1
+
+    if summarize_dropped and dropped_count > 0:
+        dropped_slice = dialogue_turns[: min(dropped_count, len(dialogue_turns))]
+        recap_lines = [
+            f"- {dm.get('role', 'user')}: {' '.join((dm.get('content') or '').split())[:100]}"
+            for dm in dropped_slice[-4:]
+            if (dm.get("content") or "").strip()
+        ]
+        if recap_lines:
+            rolling_note = "[Rolling Context Summary of Earlier Turns]:\n" + "\n".join(recap_lines)
+            existing = system_msg.get("content", "") if system_msg else ""
+            system_msg = {
+                "role": "system",
+                "content": f"{existing}\n\n{rolling_note}".strip() if existing else rolling_note,
+            }
 
     result: List[Dict[str, Any]] = []
     if system_msg:
         result.append(system_msg)
     result.extend(retained_turns)
-
     return result
 
 
@@ -140,24 +154,40 @@ COGNITIVE_REASONING_PROTOCOL = (
 )
 
 
+def _strip_unsupported_images(messages: List[Dict[str, Any]], target_supports_vision: bool) -> List[Dict[str, Any]]:
+    if target_supports_vision:
+        return messages
+    sanitized: List[Dict[str, Any]] = []
+    for m in messages:
+        atts = m.get("attachments") or []
+        img_names = [a.get("name", "image") for a in atts if a.get("type", "").startswith("image/") or (a.get("data") or "").startswith("data:image")]
+        if img_names:
+            non_img = [a for a in atts if a.get("name") not in img_names]
+            note = f"\n[Image attachment converted for text-only model: {', '.join(img_names)}]"
+            sanitized.append({**m, "content": f"{m.get('content', '')}{note}".strip(), "attachments": non_img or None})
+        else:
+            sanitized.append(m)
+    return sanitized
+
+
 def prepare_cross_model_context(
     messages: List[Dict[str, Any]],
     system_prompt: Optional[str] = None,
     grounding_block: Optional[str] = None,
     enable_thinking: bool = False,
     num_ctx: int = 4096,
+    target_supports_vision: bool = True,
+    has_rag_sources: bool = False,
 ) -> List[Dict[str, Any]]:
     """
-    Full pipeline for seamless context handoff:
-    1. Injects custom system prompt, cognitive reasoning protocol, and grounding rules strictly in system role
-    2. Injects clean reference information into the user message without raw XML tags
-    3. Strips chain-of-thought from prior assistant turns
-    4. Normalizes roles to strict alternation
-    5. Trims history with token-budget sliding window
+    Full pipeline for seamless cross-model context handoff:
+    1. Injects custom system prompt, cognitive reasoning protocol, web & RAG grounding rules
+    2. Converts image payloads cleanly when switching to a text-only model
+    3. Strips chain-of-thought from prior assistant turns & normalizes strict role alternation
+    4. Applies rolling compaction summary when history exceeds target num_ctx budget
     """
-    working_messages = list(messages)
+    working_messages = _strip_unsupported_images(list(messages), target_supports_vision)
 
-    # 1. Construct effective system prompt
     system_parts: List[str] = []
     if system_prompt and system_prompt.strip():
         system_parts.append(system_prompt.strip())
@@ -167,20 +197,20 @@ def prepare_cross_model_context(
     if enable_thinking:
         system_parts.append(COGNITIVE_REASONING_PROTOCOL)
 
+    if has_rag_sources:
+        from services.rag_grounding import RAG_GROUNDING_SYSTEM_RULES
+        system_parts.append(RAG_GROUNDING_SYSTEM_RULES)
+
     if grounding_block and grounding_block.strip():
         from services.web_search import GROUNDING_SYSTEM_RULES
         system_parts.append(GROUNDING_SYSTEM_RULES)
 
     effective_system = "\n\n".join(system_parts).strip()
-
-    # Inject system prompt if present
     if effective_system:
         working_messages.insert(0, {"role": "system", "content": effective_system})
 
-    # 2. Normalize roles & strip <think> traces
     normalized = normalize_roles(working_messages)
 
-    # 3. Inject reference information into the latest user message
     if grounding_block and grounding_block.strip() and normalized:
         for i in range(len(normalized) - 1, -1, -1):
             if normalized[i]["role"] == "user":
@@ -188,7 +218,6 @@ def prepare_cross_model_context(
                 normalized[i]["content"] = f"{grounding_block.strip()}\n\n---\nUser Question:\n{orig_content}"
                 break
 
-    # 4. Apply sliding window for VRAM & context budget safety
-    final_context = apply_sliding_window(normalized, num_ctx=num_ctx, budget_ratio=0.75)
-
-    return final_context
+    return apply_sliding_window(
+        normalized, num_ctx=num_ctx, budget_ratio=0.75, summarize_dropped=True
+    )

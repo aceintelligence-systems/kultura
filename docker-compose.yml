@@ -37,7 +37,7 @@ services:
     environment:
       - DATABASE_URL=postgresql+asyncpg://${POSTGRES_USER:-kultura}:${POSTGRES_PASSWORD:-kultura}@db:${POSTGRES_PORT:-5432}/${POSTGRES_DB:-kultura}
       - MODELS_DIR=${MODELS_DIR:-/models}
-      - DOCKER_HOST=${DOCKER_HOST:-tcp://docker-socket-proxy:2375}
+      - DOCKER_HOST=${GATEWAY_DOCKER_HOST:-tcp://docker-socket-proxy:2375}
       - OLLAMA_BASE_URL=${OLLAMA_BASE_URL:-http://ollama:11434}
       - LLAMACPP_BASE_URL=${LLAMACPP_BASE_URL:-http://llamacpp:8080}
       - KOBOLDCPP_BASE_URL=${KOBOLDCPP_BASE_URL:-http://koboldcpp:5001}
@@ -180,8 +180,10 @@ services:
       - "5001:5001"
     volumes:
       - ./models:/models:ro
-    command: >
-      /models/qwen3.5-4b.gguf 5001 --usecublas --gpulayers 99
+    environment:
+      - KCPP_DONT_TUNNEL=true
+      - KCPP_MODEL=/models/qwen3.5-4b.gguf
+      - KCPP_ARGS=--port 5001 --usecuda --gpulayers 99
     deploy:
       resources:
         reservations:

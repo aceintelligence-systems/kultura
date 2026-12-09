@@ -3,7 +3,8 @@
 import { useEffect, useState } from "react";
 import { PixelMBare } from "./brand-logo";
 import { PromptComposer } from "./prompt-composer";
-import type { FileAttachment, ChatInferenceSettings } from "@/types/chat";
+import type { FileAttachment, ChatInferenceSettings, Message } from "@/types/chat";
+import type { ModelInfo } from "@/types/provider";
 
 interface WelcomeScreenProps {
   onSend: (content: string) => void;
@@ -14,7 +15,10 @@ interface WelcomeScreenProps {
   disabled?: boolean;
   isGenerating?: boolean;
   isModelReady?: boolean;
+  selectedProvider?: string;
   selectedModel?: string;
+  providerModels?: ModelInfo[];
+  messages?: Message[];
   settings?: ChatInferenceSettings;
   onUpdateSettings?: (newSettings: Partial<ChatInferenceSettings>) => void;
 }
@@ -59,7 +63,10 @@ export function WelcomeScreen({
   disabled,
   isGenerating,
   isModelReady = true,
+  selectedProvider,
   selectedModel,
+  providerModels,
+  messages,
   settings,
   onUpdateSettings,
 }: WelcomeScreenProps) {
@@ -98,7 +105,10 @@ export function WelcomeScreen({
             disabled={disabled}
             isGenerating={isGenerating}
             isModelReady={isModelReady}
+            selectedProvider={selectedProvider}
             selectedModel={selectedModel}
+            providerModels={providerModels}
+            messages={messages}
             settings={settings}
             onUpdateSettings={onUpdateSettings}
           />

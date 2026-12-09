@@ -8,6 +8,7 @@ from schemas.chat_schemas import AttachmentInput, ChatMessageInput
 logger = logging.getLogger("kultura.normalizer")
 
 
+from services.context_builder import apply_sliding_vision_window
 from services.context_manager import prepare_cross_model_context
 
 
@@ -23,13 +24,18 @@ def build_provider_payload(
     repeat_penalty: float = 1.1,
     max_tokens: int = 1024,
     num_ctx: int = 2048,
+    explicit_num_ctx: Optional[int] = None,
+    target_supports_vision: bool = True,
+    has_rag_sources: bool = False,
+    user_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     Normalizes chat messages into OpenAI-compatible payload with cross-model context handoff:
     - Strips previous model's reasoning/thought traces
+    - Enforces sliding vision window (last 2 image turns) and text-only image downgrade
     - Normalizes roles to strict alternation (system -> user -> assistant)
-    - Injects grounding search results block if present
-    - Enforces sliding window against num_ctx
+    - Injects grounding search & RAG results block if present
+    - Enforces rolling sliding window against num_ctx
     """
     # Convert input messages to dict representations
     raw_msgs = []
@@ -43,17 +49,32 @@ def build_provider_payload(
                 "attachments": [
                     {
                         "id": getattr(a, "id", ""),
+                        "image_id": getattr(a, "image_id", None),
                         "name": getattr(a, "name", ""),
                         "type": getattr(a, "type", ""),
-                        "data": getattr(a, "data", ""),
+                        "data": getattr(a, "data", None),
+                        "image_url": getattr(a, "image_url", None),
+                        "extracted_text": getattr(a, "extracted_text", None),
                     }
                     for a in (m.attachments or [])
                 ] if m.attachments else None
             })
 
+    # Apply sliding vision window (last 2 image turns) & hydrate disk-backed normalized assets
+    raw_msgs = apply_sliding_vision_window(
+        raw_msgs,
+        target_supports_vision=target_supports_vision,
+        user_id=user_id,
+        max_vision_turns=2,
+    )
+
     # Default generous context and token headroom when thinking is enabled
     effective_max_tokens = max(max_tokens, 4096) if enable_thinking else max_tokens
-    effective_num_ctx = max(num_ctx, 8192) if enable_thinking else num_ctx
+    effective_num_ctx = (
+        explicit_num_ctx
+        if explicit_num_ctx is not None
+        else (max(num_ctx, 8192) if enable_thinking else num_ctx)
+    )
 
     # Prepare normalized, thought-stripped, sliding-window context with cognitive protocol
     context_msgs = prepare_cross_model_context(
@@ -62,6 +83,8 @@ def build_provider_payload(
         grounding_block=grounding_block,
         enable_thinking=enable_thinking,
         num_ctx=effective_num_ctx,
+        target_supports_vision=target_supports_vision,
+        has_rag_sources=has_rag_sources,
     )
 
     formatted_messages: List[Dict[str, Any]] = []

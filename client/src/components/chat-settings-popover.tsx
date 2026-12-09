@@ -48,6 +48,7 @@ export function ChatSettingsPopover({ settings, onUpdateSettings }: ChatSettings
       max_tokens: 2048,
       enable_thinking: false,
       reasoning_budget: null,
+      num_ctx: null,
     });
   }
 
