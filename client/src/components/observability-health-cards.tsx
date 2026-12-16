@@ -19,7 +19,15 @@ export function ObservabilityHealthCards({ overview }: { overview: Observability
           {overview?.service_health?.map((svc, i) => (
             <div key={i} className="py-2.5 flex items-center justify-between text-xs">
               <div className="flex items-center gap-2.5">
-                <span className={`w-2 h-2 rounded-full ${svc.badge === "emerald" ? "bg-emerald-500" : "bg-amber-500"}`} />
+                <span
+                  className={`w-2 h-2 rounded-full ${
+                    svc.badge === "emerald"
+                      ? "bg-emerald-500"
+                      : svc.badge === "red"
+                        ? "bg-red-500"
+                        : "bg-amber-500"
+                  }`}
+                />
                 <span className="font-medium text-[var(--text-primary)]">{svc.name}</span>
               </div>
               <div className="flex items-center gap-4 font-mono text-[11px]">
@@ -28,7 +36,9 @@ export function ObservabilityHealthCards({ overview }: { overview: Observability
                   className={`px-2 py-0.5 rounded text-[10px] font-sans border ${
                     svc.badge === "emerald"
                       ? "bg-emerald-500/10 text-emerald-500 border-emerald-500/25"
-                      : "bg-amber-500/10 text-amber-500 border-amber-500/25"
+                      : svc.badge === "red"
+                        ? "bg-red-500/10 text-red-500 border-red-500/25"
+                        : "bg-amber-500/10 text-amber-500 border-amber-500/25"
                   }`}
                 >
                   {svc.status}
@@ -49,19 +59,19 @@ export function ObservabilityHealthCards({ overview }: { overview: Observability
             <div className="flex items-center justify-between text-xs border-b border-[var(--border-subtle)] pb-2">
               <span className="text-[var(--text-secondary)]">No-result rate</span>
               <span className="font-mono font-medium text-emerald-500">
-                {overview?.retrieval_quality?.no_result_rate_pct ?? 2.1}%
+                {overview?.retrieval_quality?.no_result_rate_pct ?? 0}%
               </span>
             </div>
             <div className="flex items-center justify-between text-xs border-b border-[var(--border-subtle)] pb-2">
               <span className="text-[var(--text-secondary)]">Top-k retrieval limit</span>
               <span className="font-mono font-medium text-[var(--text-primary)]">
-                {overview?.retrieval_quality?.top_k ?? 5} chunks
+                {overview?.retrieval_quality?.top_k ?? 0} chunks
               </span>
             </div>
             <div className="flex items-center justify-between text-xs border-b border-[var(--border-subtle)] pb-2">
               <span className="text-[var(--text-secondary)]">p95 search latency</span>
               <span className="font-mono font-medium text-[var(--text-primary)]">
-                {overview?.retrieval_quality?.p95_retrieval_ms ?? 312}ms
+                {overview?.retrieval_quality?.p95_retrieval_ms ?? 0}ms
               </span>
             </div>
           </div>

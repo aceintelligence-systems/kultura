@@ -189,24 +189,26 @@ class DockerManager:
     def get_vram_usage() -> Dict[str, float]:
         """Fetch current VRAM usage from nvidia-smi."""
         if not shutil.which("nvidia-smi"):
-            return {"total_mb": 4096.0, "used_mb": 0.0, "free_mb": 4096.0, "utilization_pct": 0.0}
+            return {"total_mb": 4096.0, "used_mb": 0.0, "free_mb": 4096.0, "utilization_pct": 0.0, "gpu_name": None}
 
         try:
-            cmd = ["nvidia-smi", "--query-gpu=memory.total,memory.used,memory.free", "--format=csv,noheader,nounits"]
+            cmd = ["nvidia-smi", "--query-gpu=name,memory.total,memory.used,memory.free", "--format=csv,noheader,nounits"]
             result = subprocess.run(cmd, capture_output=True, text=True, check=True)
             line = result.stdout.strip().split("\n")[0]
-            parts = [float(p.strip()) for p in line.split(",")]
-            total, used, free = parts[0], parts[1], parts[2]
+            parts = [p.strip() for p in line.split(",")]
+            gpu_name = parts[0] if parts else None
+            total, used, free = float(parts[1]), float(parts[2]), float(parts[3])
             pct = round((used / total) * 100, 1) if total > 0 else 0.0
             return {
                 "total_mb": total,
                 "used_mb": used,
                 "free_mb": free,
                 "utilization_pct": pct,
+                "gpu_name": gpu_name,
             }
         except Exception as e:
             logger.debug(f"nvidia-smi call failed: {e}")
-            return {"total_mb": 4096.0, "used_mb": 0.0, "free_mb": 4096.0, "utilization_pct": 0.0}
+            return {"total_mb": 4096.0, "used_mb": 0.0, "free_mb": 4096.0, "utilization_pct": 0.0, "gpu_name": None}
 
 
 docker_manager = DockerManager()

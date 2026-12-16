@@ -114,11 +114,14 @@ async def fetch_ollama_model_meta(client: httpx.AsyncClient, base_url: str, mode
                 if k.endswith(".context_length") and isinstance(v, int) and v > 0:
                     ctx_len = v
                     break
+            # Extract chat template presence for base/instruct model detection
+            template = data.get("template") or data.get("system_template") or ""
             resolved = {
                 "context_length": ctx_len,
                 "architecture": arch,
                 "parameter_size": meta["parameter_size"] or info.get("general.size_label"),
                 "quantization_level": meta["quantization_level"],
+                "template": template,
             }
             _OLLAMA_SHOW_CACHE[model_tag] = resolved
             return resolved

@@ -201,12 +201,28 @@ class RagService:
         delete_tenant_doc_storage(raw_path, user_id, doc_id)
         return True
 
+    _FILENAME_RE = re.compile(r"([\w\-]+\.(?:pdf|docx|txt|json|md))", re.IGNORECASE)
+
     async def query_documents(
         self, db: AsyncSession, user_id: str, query: str, top_k: int = 4,
         document_id: Optional[str] = None, document_ids: Optional[list[str]] = None,
-        session_id: Optional[str] = None, min_score: float = 0.08,
+        session_id: Optional[str] = None, min_score: float = 0.30,
+        filename_filter: Optional[list[str]] = None,
     ) -> list[dict]:
+        """
+        Metadata-aware RAG retrieval with score thresholding:
+        - Extracts explicit filenames from the query and pre-filters by document metadata
+        - Applies a strict cosine similarity cutoff (default 0.30 for bge-small-en-v1.5)
+        - Never returns more than top_k chunks regardless of candidate count
+        """
         t0 = time.perf_counter()
+
+        # --- Filename pre-filtering: extract explicit filenames from the user query ---
+        extracted_filenames = [m.group(1) for m in self._FILENAME_RE.finditer(query)]
+        effective_filename_filter = list(dict.fromkeys(
+            [f for f in (filename_filter or [])] + extracted_filenames
+        ))
+
         query_vecs, _ = await self.embed_texts([query])
         query_vec = query_vecs[0]
         q_tokens = set(re.findall(r"[a-z0-9_]+", query.lower()))
@@ -222,6 +238,9 @@ class RagService:
             stmt = stmt.where(KnowledgeChunkModel.document_id.in_(document_ids))
         elif session_id:
             stmt = stmt.where(KnowledgeChunkModel.session_id == session_id)
+        elif effective_filename_filter:
+            # Pre-filter by filename(s) mentioned in the query before vector similarity
+            stmt = stmt.where(KnowledgeDocumentModel.filename.in_(effective_filename_filter))
 
         rows = (await db.execute(stmt)).all()
         candidates: list[dict] = []
@@ -239,6 +258,9 @@ class RagService:
                 "dense": max(0.0, float(dense)), "kw": float(kw), "embedding_model": chunk.embedding_model,
             })
 
+        if not candidates:
+            return []
+
         # Reciprocal Rank Fusion (RRF) across dense vector rank + BM25 rank
         dense_ranked = sorted(range(len(candidates)), key=lambda i: candidates[i]["dense"], reverse=True)
         kw_ranked = sorted(range(len(candidates)), key=lambda i: candidates[i]["kw"], reverse=True)
@@ -250,7 +272,8 @@ class RagService:
         for i, item in enumerate(candidates):
             rrf = (1.0 / (60 + d_rank[i])) + (1.0 / (60 + k_rank[i]))
             sim = round(max(item["dense"], (0.65 * item["dense"]) + (0.35 * item["kw"])), 4)
-            if sim < min_score and item["kw"] <= 0.0:
+            # Strict threshold: drop chunks below min_score unless they have a strong keyword match
+            if sim < min_score and item["kw"] < 0.25:
                 continue
             item["similarity_score"] = sim
             item["score"] = sim

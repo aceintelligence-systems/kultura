@@ -107,8 +107,13 @@ export function ObservabilityKpiGrid({ overview }: { overview: ObservabilityOver
           <span className="text-xs text-[var(--text-muted)] font-normal ml-1">%</span>
         </div>
         <div className="flex items-center justify-between pt-1">
-          <span className="text-[10px] text-[var(--text-muted)]">zero failures</span>
-          <Sparkline data={[0, 0, 0, 0, 0]} strokeColor="#10b981" />
+          <span className="text-[10px] text-[var(--text-muted)]">
+            {(summary?.failed_requests ?? 0) === 0 ? "no failures" : "failed requests"}
+          </span>
+          <Sparkline
+            data={overview?.sparklines?.errors || [0, 0]}
+            strokeColor={(summary?.failed_requests ?? 0) > 0 ? "var(--accent-warm)" : "#10b981"}
+          />
         </div>
       </div>
 

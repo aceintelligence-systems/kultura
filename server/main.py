@@ -41,6 +41,8 @@ async def lifespan(app: FastAPI):
     # Startup
     logger.info("Starting Kultura AI Inference Gateway...")
     await init_db()
+    from services.provider_manager import provider_manager
+    provider_manager.schedule_reconciliation()
     orchestrator.start_idle_checker()
     await joule_meter.start_sampling()
     import asyncio

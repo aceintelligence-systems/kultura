@@ -33,7 +33,21 @@ export function useProviderLifecycle({
       subscribeProviderStatusStream(
         providerId,
         (evt) => {
-          setEventsByProvider((prev) => ({ ...prev, [providerId]: evt }));
+          // Remove stale terminal states cached for peer providers: starting one engine
+          // takes every other engine offline on the backend, and fresh poll data takes over.
+          setEventsByProvider((prev) => {
+            const next: Record<string, ProviderLifecycleEvent> = {};
+            for (const [key, value] of Object.entries(prev)) {
+              const isPeerTerminal =
+                key !== providerId &&
+                (value.lifecycle_state === "online" ||
+                  value.lifecycle_state === "offline" ||
+                  value.lifecycle_state === "error");
+              if (!isPeerTerminal) next[key] = value;
+            }
+            next[providerId] = evt;
+            return next;
+          });
           if (evt.lifecycle_state === "online" || evt.lifecycle_state === "offline" || evt.lifecycle_state === "error") {
             void onLifecycleSettled();
           }
@@ -90,16 +104,22 @@ export function useProviderLifecycle({
           setEventsByProvider((prev) => ({ ...prev, [pid]: res }));
           await onLifecycleSettled();
         } else {
-          setEventsByProvider((prev) => ({
-            ...prev,
-            [pid]: {
+          setEventsByProvider((prev) => {
+            const next: Record<string, ProviderLifecycleEvent> = {};
+            for (const [key, value] of Object.entries(prev)) {
+              // Drop cached peer states so flipped-offline engines come from fresh backend data.
+              if (key !== pid && (value.lifecycle_state === "online" || value.lifecycle_state === "error")) continue;
+              next[key] = value;
+            }
+            next[pid] = {
               provider: pid,
               stage: mode === "external_bridge" ? "booting_runtime" : "starting_container",
               progress: mode === "external_bridge" ? 45 : 20,
               label: mode === "external_bridge" ? "Connecting..." : "Starting 20%",
               lifecycle_state: "starting",
-            },
-          }));
+            };
+            return next;
+          });
           const initial = await startProviderApi(pid);
           setEventsByProvider((prev) => ({ ...prev, [pid]: initial }));
           attachStream(pid);

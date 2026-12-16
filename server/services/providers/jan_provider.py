@@ -6,6 +6,7 @@ import httpx
 from config import settings
 from schemas.provider_schemas import ModelInfo
 from services.providers.base import BaseProvider
+from services.host_bridge_client import bridge_start, bridge_stop, bridge_unload
 
 logger = logging.getLogger("kultura.provider.jan")
 
@@ -57,7 +58,7 @@ class JanProvider(BaseProvider):
                                 name=m_id,
                                 provider=self.name,
                                 format="gguf",
-                                is_active=True,
+                                is_active=False,
                                 supports_vision=any(tok in m_id.lower() for tok in ("vision", "-vl", "llava")),
                                 context_length=ctx if isinstance(ctx, int) else None,
                                 active_context_length=ctx if isinstance(ctx, int) else None,
@@ -68,7 +69,17 @@ class JanProvider(BaseProvider):
 
         return models
 
+    async def start_runtime(self):
+        return await bridge_start("jan")
+
+    async def stop_runtime(self) -> bool:
+        ok, _ = await bridge_stop("jan")
+        return ok
+
     async def unload(self, model: Optional[str] = None) -> bool:
+        ok, _ = await bridge_unload("jan")
+        if ok:
+            return True
         if not await self.check_health():
             return True
         base_url = await self._resolve_url()

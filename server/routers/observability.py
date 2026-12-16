@@ -1,5 +1,6 @@
 import logging
 import math
+import time
 from datetime import datetime, timedelta
 from typing import Dict, List, Optional, Any
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -7,6 +8,9 @@ from pydantic import BaseModel
 from sqlalchemy import func, select, desc
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from sqlalchemy import text
+
+from config import settings
 from constants import (
     SLO_LATENCY_SECONDS,
     SLO_LATENCY_MS,
@@ -15,6 +19,8 @@ from constants import (
     STATUS_OK,
     STATUS_ERROR,
     STATUS_TIMEOUT,
+    INTENT_RAG,
+    INTENT_SEARCH_GROUNDED,
     WINDOW_1_HOUR,
     WINDOW_24_HOURS,
     WINDOW_7_DAYS,
@@ -121,11 +127,12 @@ async def get_observability_overview(
         2
     )
 
-    # 4. Time-series Bucketing for Charts
+    # 4. Time-series Bucketing for Charts (real per-bucket latency and errors)
     bucket_duration = duration / bucket_count
     traffic_series = []
     latency_series = []
     peak_rate = request_rate
+    error_counts_by_bucket: List[int] = []
 
     for i in range(bucket_count):
         b_start = window_start + (bucket_duration * i)
@@ -137,6 +144,9 @@ async def get_observability_overview(
         if b_rate > peak_rate:
             peak_rate = b_rate
 
+        b_failed = sum(1 for t in b_traces if t.status in (STATUS_ERROR, STATUS_TIMEOUT))
+        b_error_rate = round((b_failed / b_count) * 100, 2) if b_count > 0 else 0.0
+
         b_lats = sorted([t.latency_ms / 1000.0 for t in b_traces if t.latency_ms > 0])
         b_p50 = round(calculate_percentile(b_lats, 50.0), 2)
         b_p95 = round(calculate_percentile(b_lats, 95.0), 2)
@@ -147,59 +157,108 @@ async def get_observability_overview(
             "time": time_label,
             "requests": b_count,
             "rate": b_rate,
+            "errors": b_failed,
+            "error_rate": b_error_rate,
         })
         latency_series.append({
             "time": time_label,
-            "p50": b_p50 if b_p50 > 0 else (p50_latency or 0.8),
-            "p95": b_p95 if b_p95 > 0 else (p95_latency or 1.4),
+            "p50": b_p50,
+            "p95": b_p95,
             "slo": SLO_LATENCY_SECONDS,
         })
+        error_counts_by_bucket.append(b_failed)
 
-    # Sparklines (last 8 points)
+    # Sparklines (last 8 real buckets)
     sparkline_requests = [item["requests"] for item in traffic_series[-8:]]
     sparkline_rate = [item["rate"] for item in traffic_series[-8:]]
     sparkline_p95 = [item["p95"] for item in latency_series[-8:]]
-    sparkline_errors = [1 if (item["p95"] > SLO_LATENCY_SECONDS) else 0 for item in latency_series[-8:]]
+    sparkline_errors = error_counts_by_bucket[-8:]
 
-    # 5. Service Health Status Table
+    # 5. Service Health Status Table — derived from live measurements and traces
+    async def _measure_ms(sql_statement: str) -> float:
+        started = time.perf_counter()
+        try:
+            await db.execute(text(sql_statement))
+            return round((time.perf_counter() - started) * 1000.0, 1)
+        except Exception as exc:
+            logger.warning(f"Observability probe failed for '{sql_statement}': {exc}")
+            return -1.0
+
+    db_ping_ms = await _measure_ms("SELECT 1")
+    identity_probe_ms = await _measure_ms("SELECT count(*) FROM users")
+
+    orchestrator_probe_ms = 0.0
+    try:
+        from services.orchestrator import orchestrator
+        started = time.perf_counter()
+        await orchestrator.get_vram_status()
+        orchestrator_probe_ms = round((time.perf_counter() - started) * 1000.0, 1)
+    except Exception as exc:
+        logger.debug(f"Orchestrator health probe failed: {exc}")
+
+    engine_p95_ms = round(p95_latency * 1000.0, 1)
+    retrieval_traces = [t for t in traces if t.intent in (INTENT_RAG, INTENT_SEARCH_GROUNDED)]
+    retrieval_latencies_ms = sorted(float(t.latency_ms) for t in retrieval_traces if t.latency_ms > 0)
+    retrieval_p95_ms = round(calculate_percentile(retrieval_latencies_ms, 95.0), 1) if retrieval_latencies_ms else 0.0
+    retrieval_failed = sum(1 for t in retrieval_traces if t.status in (STATUS_ERROR, STATUS_TIMEOUT))
+    no_result_rate_pct = (
+        round((retrieval_failed / len(retrieval_traces)) * 100.0, 2) if retrieval_traces else 0.0
+    )
+
+    def _latency_status(p95_ms: float, threshold_ms: float = SLO_LATENCY_MS) -> tuple[str, str]:
+        if p95_ms < 0:
+            return "Degraded", "red"
+        if p95_ms == 0:
+            return "No traffic", "emerald"
+        if p95_ms > threshold_ms:
+            return "Latency watch", "amber"
+        return "Healthy", "emerald"
+
+    identity_status, identity_badge = _latency_status(identity_probe_ms)
+    orchestrator_status, orchestrator_badge = _latency_status(orchestrator_probe_ms)
+    engine_status, engine_badge = _latency_status(engine_p95_ms)
+    db_status, db_badge = _latency_status(db_ping_ms)
+    retrieval_status, retrieval_badge = _latency_status(retrieval_p95_ms)
+
     service_health = [
         {
             "name": "API Gateway + Identity",
-            "p95_ms": 74,
-            "status": "Healthy",
-            "badge": "emerald",
+            "p95_ms": identity_probe_ms,
+            "status": identity_status,
+            "badge": identity_badge,
         },
         {
             "name": "Chatbot backend & Orchestrator",
-            "p95_ms": 128,
-            "status": "Healthy",
-            "badge": "emerald",
+            "p95_ms": orchestrator_probe_ms,
+            "status": orchestrator_status,
+            "badge": orchestrator_badge,
         },
         {
             "name": "Local LLM Inference Engine",
-            "p95_ms": int(p95_latency * 1000) if p95_latency > 0 else 1850,
-            "status": "Healthy" if (p95_latency < SLO_LATENCY_SECONDS or p95_latency == 0) else "Latency watch",
-            "badge": "emerald" if (p95_latency < SLO_LATENCY_SECONDS or p95_latency == 0) else "amber",
+            "p95_ms": engine_p95_ms,
+            "status": engine_status,
+            "badge": engine_badge,
         },
         {
             "name": "Strict PostgreSQL Database",
-            "p95_ms": 18,
-            "status": "Healthy",
-            "badge": "emerald",
+            "p95_ms": db_ping_ms,
+            "status": db_status,
+            "badge": db_badge,
         },
         {
             "name": "RAG Retrieval & Web Search",
-            "p95_ms": 312,
-            "status": "Healthy",
-            "badge": "emerald",
+            "p95_ms": retrieval_p95_ms,
+            "status": retrieval_status,
+            "badge": retrieval_badge,
         },
     ]
 
-    # 6. Retrieval Quality Metrics
+    # 6. Retrieval Quality Metrics (computed from real retrieval traces + config)
     retrieval_quality = {
-        "no_result_rate_pct": 2.1,
-        "top_k": 5,
-        "p95_retrieval_ms": 312,
+        "no_result_rate_pct": no_result_rate_pct,
+        "top_k": settings.RAG_TOP_K,
+        "p95_retrieval_ms": retrieval_p95_ms,
+        "retrieval_requests": len(retrieval_traces),
     }
 
     return {
@@ -297,6 +356,9 @@ async def get_per_user_observability(
         trace_stmt = select(
             func.count(RequestTraceModel.id).label("requests"),
             func.coalesce(func.sum(RequestTraceModel.total_tokens), 0).label("tokens"),
+            func.coalesce(func.sum(RequestTraceModel.prompt_tokens), 0).label("prompt_tokens"),
+            func.coalesce(func.sum(RequestTraceModel.completion_tokens), 0).label("completion_tokens"),
+            func.coalesce(func.sum(RequestTraceModel.thinking_tokens), 0).label("thinking_tokens"),
             func.coalesce(func.avg(RequestTraceModel.latency_ms), 0).label("avg_latency"),
         ).where(RequestTraceModel.user_id == u.id)
         trace_res = await db.execute(trace_stmt)
@@ -317,10 +379,13 @@ async def get_per_user_observability(
             "role": u.role,
             "is_active": u.is_active,
             "designation": u.designation or "Developer",
-            "requests_count": trace_data.requests,
-            "total_tokens": int(trace_data.tokens),
-            "avg_latency_ms": round(float(trace_data.avg_latency), 1),
+            "requests_count": int(trace_data.requests or 0),
+            "total_tokens": int(trace_data.tokens or 0),
+            "prompt_tokens": int(trace_data.prompt_tokens or 0),
+            "completion_tokens": int((trace_data.completion_tokens or 0) + (trace_data.thinking_tokens or 0)),
+            "active_keys_count": key_count,
             "api_keys_count": key_count,
+            "avg_latency_ms": round(float(trace_data.avg_latency or 0.0), 1),
             "sessions_count": sess_count,
             "created_at": u.created_at.isoformat(),
         })

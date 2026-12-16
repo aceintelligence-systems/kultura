@@ -52,6 +52,7 @@ export function useChat({
     return DEFAULT_INFERENCE_SETTINGS;
   });
   const abortControllerRef = useRef<AbortController | null>(null);
+  const lastSentRef = useRef<{ content: string; clientMsgId: string } | null>(null);
 
   // Unmount cleanup to abort active streams and prevent state updates on unmounted component
   useEffect(() => {
@@ -222,14 +223,16 @@ export function useChat({
     });
   }, []);
 
+
   const streamAssistantResponse = useCallback(
     async (
       historyMsgs: Message[],
       assistantId: string,
-      opts: { attachedFileIds?: string[]; regenerateFromExisting?: boolean } = {}
+      opts: { attachedFileIds?: string[]; regenerateFromExisting?: boolean; clientMsgId?: string } = {}
     ) => {
       try {
         abortControllerRef.current = new AbortController();
+        const clientMsgId = opts.clientMsgId || crypto.randomUUID();
         const payload = {
           session_id: sessionId || undefined,
           provider: selectedProvider,
@@ -247,6 +250,7 @@ export function useChat({
           use_knowledge_base: settings.use_knowledge_base ?? false,
           attached_file_ids: opts.attachedFileIds?.length ? opts.attachedFileIds : undefined,
           regenerate_from_existing: opts.regenerateFromExisting ?? false,
+          client_msg_id: clientMsgId,
           messages: historyMsgs.map((m) => ({
             role: m.role,
             content: m.content,
@@ -510,9 +514,14 @@ export function useChat({
   const sendMessage = useCallback(
     async (content: string) => {
       if (!content.trim() || isGeneratingRef.current) return;
+      // Idempotency: ignore duplicate sends of the same content
+      if (lastSentRef.current && lastSentRef.current.content === content.trim()) return;
       isGeneratingRef.current = true;
       setIsActive(true);
       setIsGenerating(true);
+
+      const clientMsgId = crypto.randomUUID();
+      lastSentRef.current = { content: content.trim(), clientMsgId };
 
       const readyFileIds = attachments.filter((a) => a.fileId).map((a) => a.fileId as string);
       const userMsg: Message = {
@@ -526,7 +535,10 @@ export function useChat({
       updateMessages(() => [...updatedHistory, assistantMsg]);
       setAttachments([]);
 
-      await streamAssistantResponse(updatedHistory, assistantMsg.id, { attachedFileIds: readyFileIds });
+      await streamAssistantResponse(updatedHistory, assistantMsg.id, {
+        attachedFileIds: readyFileIds,
+        clientMsgId,
+      });
     },
     [attachments, messages, _createAssistantStub, updateMessages, streamAssistantResponse]
   );

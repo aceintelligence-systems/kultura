@@ -141,7 +141,7 @@ export function ProviderDropdown({
         <div className="absolute left-0 top-full mt-1.5 w-80 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-strong)] py-1.5 z-50 shadow-sm">
           <div className="px-3 py-1 text-[10px] font-mono uppercase tracking-[0.1em] text-[var(--text-muted)] border-b border-[var(--border-subtle)] mb-1 flex items-center justify-between">
             <span>Built-in Docker Engines</span>
-            <span className="text-[9px] font-sans">Concurrent ON/OFF</span>
+            <span className="text-[9px] font-sans">Single Active</span>
           </div>
           {PROVIDERS.filter((p) => p.type === "docker").map(renderOption)}
 

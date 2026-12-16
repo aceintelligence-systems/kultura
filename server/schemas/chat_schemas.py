@@ -37,7 +37,7 @@ class ChatCompletionRequest(BaseModel):
     model: str = Field(..., description="Target model tag or filename")
     messages: List[ChatMessageInput] = Field(..., min_length=1, description="List of messages (at least 1 required)")
     system_prompt: Optional[str] = None
-    enable_thinking: bool = True
+    enable_thinking: bool = False
     reasoning_budget: Optional[int] = None
     temperature: Optional[float] = 0.7
     repeat_penalty: Optional[float] = 1.1
@@ -48,6 +48,7 @@ class ChatCompletionRequest(BaseModel):
     attached_file_ids: Optional[List[str]] = None
     regenerate_from_existing: bool = False
     stream: bool = True
+    client_msg_id: Optional[str] = None
 
 
 class MessageMetricsSchema(BaseModel):

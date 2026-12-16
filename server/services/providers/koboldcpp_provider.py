@@ -106,9 +106,12 @@ class KoboldCppProvider(BaseProvider):
 
                     resp = await client.get(f"{base_url}/api/v1/model")
                     if resp.status_code == 200:
-                        current_model = resp.json().get("result", "")
+                        current_model = str(resp.json().get("result", "") or "").lower()
                         for m in models:
-                            if m.name in current_model:
+                            stem = Path(m.name).stem.lower()
+                            if current_model and (
+                                m.name.lower() in current_model or stem in current_model
+                            ):
                                 m.is_active = True
                                 if isinstance(active_ctx, int) and active_ctx > 0:
                                     m.active_context_length = active_ctx

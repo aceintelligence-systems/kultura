@@ -81,19 +81,47 @@ export function calculateContextWindow({
   let isMeasured = false;
   const lastMsg = messages[messages.length - 1];
 
+  // Use measured prompt_tokens from the backend when available on the last assistant message.
+  // Ollama's prompt_eval_count is the TOTAL input tokens (system + all prior turns),
+  // so it already accounts for the full conversation context up to that turn.
   if (lastMsg?.role === "assistant" && (lastMsg.promptTokens ?? 0) > 0) {
     historyTokens =
       (lastMsg.promptTokens ?? 0) +
       (lastMsg.tokenCount ?? estimateTokens(stripThinkingTags(lastMsg.content)));
     isMeasured = true;
   } else {
-    for (const msg of messages) {
-      const clean = msg.role === "assistant" ? stripThinkingTags(msg.content) : msg.content;
-      historyTokens += estimateTokens(clean) + 6;
+    // Fallback: estimate from all messages. Also scan backwards for the most recent
+    // assistant message that has measured prompt_tokens and add any messages after it.
+    let measuredBase = 0;
+    let measuredBaseIdx = -1;
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const m = messages[i];
+      if (m.role === "assistant" && (m.promptTokens ?? 0) > 0) {
+        measuredBase = (m.promptTokens ?? 0) + (m.tokenCount ?? 0);
+        measuredBaseIdx = i;
+        break;
+      }
+    }
+    if (measuredBaseIdx >= 0) {
+      // Start from measured base, then add tokens from messages after it
+      historyTokens = measuredBase;
+      for (let i = measuredBaseIdx + 1; i < messages.length; i++) {
+        const m = messages[i];
+        const clean = m.role === "assistant" ? stripThinkingTags(m.content) : m.content;
+        historyTokens += estimateTokens(clean) + 6;
+      }
+      isMeasured = true;
+    } else {
+      // No measured data at all — estimate everything
+      for (const msg of messages) {
+        const clean = msg.role === "assistant" ? stripThinkingTags(msg.content) : msg.content;
+        historyTokens += estimateTokens(clean) + 6;
+      }
     }
   }
 
   const draftTokens = estimateTokens(draftText);
+  // When measured, system tokens are already inside promptTokens; only add them when estimating.
   const usedTokens = historyTokens + (isMeasured ? 0 : systemTokens) + draftTokens;
   const outputReserve = settings?.max_tokens ?? 2048;
   const percentUsed = Math.min(100, Math.round((usedTokens / activeLimit) * 100));

@@ -96,6 +96,11 @@ async def preflight_check_provider(
     Fast pre-flight readiness gate before dispatching inference.
     Returns None if ready, or a human-readable error message string.
     """
+    # Gateway-level mutual exclusion: a provider deliberately taken offline stays offline.
+    from services.provider_manager import provider_manager
+    if provider_manager.is_bridge_disconnected(provider_name):
+        return format_provider_offline_message(provider_name, provider_obj)
+
     if is_docker_provider(provider_name) and provider_obj.container_name:
         if docker_manager.is_available():
             cstatus = docker_manager.get_container_status(provider_obj.container_name)

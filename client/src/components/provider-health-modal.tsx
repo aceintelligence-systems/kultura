@@ -69,7 +69,9 @@ export function ProviderHealthModal({
         <div className="p-3.5 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-subtle)] flex flex-col gap-2">
           <div className="flex items-center justify-between text-xs">
             <span className="font-medium text-[var(--text-secondary)]">Host GPU Hardware</span>
-            <span className="text-emerald-500 font-mono text-[11px]">NVIDIA GeForce RTX 3050 Laptop GPU</span>
+            <span className="text-emerald-500 font-mono text-[11px]">
+              {vram?.gpu_name || "Detecting GPU..."}
+            </span>
           </div>
           <div className="flex items-center justify-between text-xs text-[var(--text-muted)] font-mono">
             <span>VRAM Allocation:</span>
@@ -90,7 +92,8 @@ export function ProviderHealthModal({
           </div>
           {vram?.active_model && (
             <div className="text-[11px] text-[var(--accent-warm)] font-mono mt-0.5">
-              Active Model in VRAM: <span className="font-medium">{vram.active_model}</span> ({vram.active_provider})
+              Active Model in VRAM: <span className="font-medium">{vram.active_model}</span>
+              {vram.active_provider ? ` (${vram.active_provider})` : ""}
             </div>
           )}
         </div>

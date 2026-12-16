@@ -99,7 +99,9 @@ def test_rag_citations_and_cross_model_handoff():
         {"document_id": "doc_1", "filename": "architecture.pdf", "page_number": 3, "chunk_index": 1, "content": "Kultura uses mutually exclusive VRAM locks."}
     ]
     block = format_rag_grounding_block(matches)
-    assert "architecture.pdf, p.3 (chunk #1)" in block
+    assert '<doc id="1" source="architecture.pdf" page="3" chunk="1">' in block
+    assert "Kultura uses mutually exclusive VRAM locks." in block
+    assert "</context>" in block
     sources = format_rag_sources(matches)
     assert len(sources) == 1 and sources[0]["type"] == "document" and "p.3" in sources[0]["domain"]
 

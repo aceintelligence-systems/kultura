@@ -18,7 +18,7 @@ def build_provider_payload(
     provider: str = "ollama",
     system_prompt: Optional[str] = None,
     grounding_block: Optional[str] = None,
-    enable_thinking: bool = True,
+    enable_thinking: bool = False,
     reasoning_budget: Optional[int] = None,
     temperature: float = 0.7,
     repeat_penalty: float = 1.1,
@@ -176,9 +176,29 @@ def build_provider_payload(
     return payload
 
 
+def estimate_prompt_tokens(payload: Dict[str, Any]) -> int:
+    """Estimate prompt tokens from the actual finalized provider payload when upstream omits usage."""
+    total = 0
+    for msg in payload.get("messages", []) or []:
+        content = msg.get("content")
+        text = ""
+        if isinstance(content, str):
+            text = content
+        elif isinstance(content, list):
+            parts: List[str] = []
+            for part in content:
+                if isinstance(part, dict) and part.get("type") == "text":
+                    parts.append(str(part.get("text") or ""))
+            text = "\n".join(parts)
+        if text:
+            total += max(1, int(len(text) / 3.8))
+    return max(total, 1)
+
+
 PROMPT_LEAK_REGEX = re.compile(
     r"^[\s\n]*(?:<search_results[\s\S]*?</search_results>|<grounding_instructions>[\s\S]*?</grounding_instructions>|"
-    r"### Reference Information[\s\S]*?User Question:\s*|User Question:\s*)",
+    r"### Reference Information[\s\S]*?User Question:\s*|User Question:\s*|"
+    r"<context>[\s\S]*?</context>|<doc[\s\S]*?</doc>)",
     re.IGNORECASE,
 )
 
@@ -269,8 +289,8 @@ class StreamNormalizer:
                 # Check provider usage if provided
                 usage = chunk.get("usage")
                 if usage:
-                    self.prompt_tokens = usage.get("prompt_tokens", self.prompt_tokens)
-                    self.completion_tokens = usage.get("completion_tokens", self.completion_tokens)
+                    self.prompt_tokens = int(usage.get("prompt_tokens") or self.prompt_tokens)
+                    self.completion_tokens = int(usage.get("completion_tokens") or self.completion_tokens)
 
                 choices = chunk.get("choices", [])
                 if not choices:
@@ -440,19 +460,30 @@ class StreamNormalizer:
                 self.in_think_tag = False
 
             # If the model produced NO answer content (only thought tokens or empty response)
+            # Signal retry-needed instead of emitting a fallback message into the stream.
             if not self.full_content:
                 if self.thinking_tokens > 0 or self.full_thinking:
-                    fallback_msg = (
-                        "\n\n⚠️ Model reached its token limit while thinking and did not produce a final answer. "
-                        "Try switching to ⚡ Fast mode or lowering the Think budget."
+                    metrics_snap = self.get_metrics_snapshot()
+                    yield (
+                        "retry_needed",
+                        json.dumps({
+                            "reason": "empty_response_after_thinking",
+                            "message": "Model produced thinking tokens but no final answer. Retrying with higher temperature...",
+                            "metrics": metrics_snap,
+                        }),
+                        metrics_snap,
                     )
                 else:
-                    fallback_msg = (
-                        "\n\n⚠️ Upstream engine returned an empty response. Please verify the model is loaded and try again."
+                    metrics_snap = self.get_metrics_snapshot()
+                    yield (
+                        "retry_needed",
+                        json.dumps({
+                            "reason": "empty_response",
+                            "message": "Upstream engine returned an empty response. Retrying with higher temperature...",
+                            "metrics": metrics_snap,
+                        }),
+                        metrics_snap,
                     )
-                self.full_content.append(fallback_msg)
-                metrics_snap = self.get_metrics_snapshot()
-                yield ("content", json.dumps({"chunk": fallback_msg, "metrics": metrics_snap}), metrics_snap)
 
         except httpx.ReadTimeout:
             logger.warning("Upstream LLM engine read timeout (no tokens received for 60s).")

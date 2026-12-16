@@ -48,6 +48,7 @@ class LoadedModelEntry(BaseModel):
 
 
 class VramStatus(BaseModel):
+    gpu_name: Optional[str] = None
     total_mb: float = 4096.0
     used_mb: float = 0.0
     free_mb: float = 4096.0

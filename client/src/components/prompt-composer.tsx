@@ -66,6 +66,8 @@ export function PromptComposer({
     (m) => m.name === selectedModel || m.id === selectedModel
   );
   const supportsVision = activeModelInfo?.supports_vision !== false;
+  const isBaseModel = activeModelInfo?.is_base_model === true;
+  const hasNoChatTemplate = activeModelInfo?.has_chat_template === false;
 
   useEffect(() => {
     if (isProviderOnline && isVramModelLoaded && selectedModel) {
@@ -238,6 +240,50 @@ export function PromptComposer({
               <X size={12} />
             </button>
           </div>
+        </div>
+      )}
+
+      {isBaseModel && (
+        <div
+          role="alert"
+          className="mx-3 mt-3 px-3 py-2 rounded-lg bg-[#FBF3E4] border border-[#D96B43] flex items-center justify-between gap-2 text-xs text-[#1C1C1C]"
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <AlertCircle size={14} className="text-[#C85A32] shrink-0" />
+            <span className="truncate font-medium">Base model detected ({selectedModel})</span>
+            <span className="text-[#6B6B6B]">· no chat template — instruction following and RAG citations may be unreliable</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              // Dismiss by setting a flag in localStorage or just hide for session
+            }}
+            aria-label="Dismiss base model warning"
+            className="p-1 text-[#6B6B6B] hover:text-[#C85A32] cursor-pointer"
+          >
+            <X size={12} />
+          </button>
+        </div>
+      )}
+
+      {hasNoChatTemplate && !isBaseModel && (
+        <div
+          role="alert"
+          className="mx-3 mt-3 px-3 py-2 rounded-lg bg-[#FBF3E4] border border-[#D96B43] flex items-center justify-between gap-2 text-xs text-[#1C1C1C]"
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <AlertCircle size={14} className="text-[#C85A32] shrink-0" />
+            <span className="truncate font-medium">No chat template detected</span>
+            <span className="text-[#6B6B6B]">· the model may echo prompts or ignore instructions</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => {}}
+            aria-label="Dismiss template warning"
+            className="p-1 text-[#6B6B6B] hover:text-[#C85A32] cursor-pointer"
+          >
+            <X size={12} />
+          </button>
         </div>
       )}
 

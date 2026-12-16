@@ -1,5 +1,5 @@
 from abc import ABC, abstractmethod
-from typing import List, Optional, AsyncGenerator, Dict, Any
+from typing import List, Optional, AsyncGenerator, Dict, Any, Tuple
 from schemas.provider_schemas import ModelInfo
 from core.registry import get_provider, get_display_name, is_docker_provider
 
@@ -48,6 +48,14 @@ class BaseProvider(ABC):
     async def unload(self, model: Optional[str] = None) -> bool:
         """Evict model from VRAM and free GPU memory."""
         pass
+
+    async def start_runtime(self) -> Tuple[bool, Optional[str]]:
+        """Start the provider runtime (overridden by external host-bridge providers)."""
+        return True, None
+
+    async def stop_runtime(self) -> bool:
+        """Stop the provider runtime (Docker providers stop via unload)."""
+        return await self.unload()
 
     @abstractmethod
     async def load(self, model: str, mmproj: Optional[str] = None) -> AsyncGenerator[Dict[str, str], None]:

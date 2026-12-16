@@ -211,12 +211,18 @@ def prepare_cross_model_context(
 
     normalized = normalize_roles(working_messages)
 
-    if grounding_block and grounding_block.strip() and normalized:
-        for i in range(len(normalized) - 1, -1, -1):
-            if normalized[i]["role"] == "user":
-                orig_content = normalized[i]["content"]
-                normalized[i]["content"] = f"{grounding_block.strip()}\n\n---\nUser Question:\n{orig_content}"
-                break
+    # Inject RAG grounding block as a dedicated system message (never inside user content)
+    # so base/instruct models treat retrieved excerpts as passive context, not text to echo.
+    if grounding_block and grounding_block.strip():
+        grounding_system = {
+            "role": "system",
+            "content": grounding_block.strip(),
+        }
+        # Insert after the primary system message, before dialogue
+        if normalized and normalized[0]["role"] == "system":
+            normalized.insert(1, grounding_system)
+        else:
+            normalized.insert(0, grounding_system)
 
     return apply_sliding_window(
         normalized, num_ctx=num_ctx, budget_ratio=0.75, summarize_dropped=True

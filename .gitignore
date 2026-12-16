@@ -30,3 +30,6 @@ __pycache__/
 # Root weight directories (do NOT ignore server/models)
 /models/
 /bin/
+
+# KoboldCpp runtime binary workspace
+.koboldcpp-workspace/

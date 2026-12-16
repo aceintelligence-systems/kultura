@@ -43,6 +43,8 @@ services:
       - KOBOLDCPP_BASE_URL=${KOBOLDCPP_BASE_URL:-http://koboldcpp:5001}
       - LMSTUDIO_BASE_URL=${LMSTUDIO_BASE_URL:-http://host.docker.internal:1234}
       - JAN_BASE_URL=${JAN_BASE_URL:-http://host.docker.internal:1337}
+      - HOST_BRIDGE_URL=${HOST_BRIDGE_URL:-http://host.docker.internal:8765}
+      - HOST_BRIDGE_TOKEN=${HOST_BRIDGE_TOKEN:-}
       - WHISPER_BASE_URL=${WHISPER_BASE_URL:-http://whisper:9000}
       - KOKORO_BASE_URL=${KOKORO_BASE_URL:-http://kokoro:8880}
       - EMBEDDINGS_BASE_URL=${EMBEDDINGS_BASE_URL:-http://embeddings:8000}
@@ -57,7 +59,10 @@ services:
     volumes:
       - ./models:/models
       - /usr/bin/nvidia-smi:/usr/bin/nvidia-smi:ro
+      - /usr/lib/x86_64-linux-gnu/libcuda.so.1:/usr/lib/x86_64-linux-gnu/libcuda.so.1:ro
       - /usr/lib/x86_64-linux-gnu/libnvidia-ml.so.1:/usr/lib/x86_64-linux-gnu/libnvidia-ml.so.1:ro
+      - /usr/lib/x86_64-linux-gnu/libnvidia-ptxjitcompiler.so.1:/usr/lib/x86_64-linux-gnu/libnvidia-ptxjitcompiler.so.1:ro
+      - /usr/lib/x86_64-linux-gnu/libnvidia-nvvm.so.4:/usr/lib/x86_64-linux-gnu/libnvidia-nvvm.so.4:ro
     depends_on:
       db:
         condition: service_healthy
@@ -180,10 +185,16 @@ services:
       - "5001:5001"
     volumes:
       - ./models:/models:ro
+      - ./.koboldcpp-workspace:/workspace
+      - /usr/bin/nvidia-smi:/usr/bin/nvidia-smi:ro
+      - /usr/lib/x86_64-linux-gnu/libcuda.so.1:/usr/lib/x86_64-linux-gnu/libcuda.so.1:ro
+      - /usr/lib/x86_64-linux-gnu/libnvidia-ml.so.1:/usr/lib/x86_64-linux-gnu/libnvidia-ml.so.1:ro
+      - /usr/lib/x86_64-linux-gnu/libnvidia-ptxjitcompiler.so.1:/usr/lib/x86_64-linux-gnu/libnvidia-ptxjitcompiler.so.1:ro
+      - /usr/lib/x86_64-linux-gnu/libnvidia-nvvm.so.4:/usr/lib/x86_64-linux-gnu/libnvidia-nvvm.so.4:ro
     environment:
       - KCPP_DONT_TUNNEL=true
       - KCPP_MODEL=/models/qwen3.5-4b.gguf
-      - KCPP_ARGS=--port 5001 --usecuda --gpulayers 99
+      - KCPP_ARGS=--port 5001 --usecuda --gpulayers 99 --contextsize 4096
     deploy:
       resources:
         reservations:

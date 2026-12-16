@@ -19,8 +19,27 @@ class OllamaProvider(BaseProvider):
     def get_base_url(self) -> str:
         return settings.OLLAMA_BASE_URL
 
+    def _managed_container_exists_and_stopped(self) -> bool:
+        """When the managed Docker Ollama container exists but is stopped, never fall back to a host daemon."""
+        if not self.container_name:
+            return False
+        try:
+            status = docker_manager.get_container_status(self.container_name)
+        except Exception:
+            return False
+        return bool(status.get("exists")) and not bool(status.get("running"))
+
     async def _find_healthy_url(self) -> Optional[str]:
-        for url in ["http://host.docker.internal:11434", settings.LOCAL_OLLAMA_URL, settings.OLLAMA_BASE_URL]:
+        if self._managed_container_exists_and_stopped():
+            return None
+        # Prefer the managed container URL; only check host/local daemons when no container is present.
+        container_present = bool(self.container_name) and docker_manager.get_container_status(self.container_name).get("exists")
+        candidates = (
+            [settings.OLLAMA_BASE_URL]
+            if container_present
+            else [settings.OLLAMA_BASE_URL, "http://host.docker.internal:11434", settings.LOCAL_OLLAMA_URL]
+        )
+        for url in dict.fromkeys(candidates):
             try:
                 async with httpx.AsyncClient(timeout=1.5) as client:
                     if (await client.get(f"{url}/api/version")).status_code == 200:
@@ -78,6 +97,12 @@ class OllamaProvider(BaseProvider):
                                 architecture=meta.get("architecture"),
                                 parameter_size=meta.get("parameter_size"),
                                 quantization_level=meta.get("quantization_level"),
+                                has_chat_template=bool(meta.get("template")),
+                                is_base_model=(
+                                    not bool(meta.get("template"))
+                                    or "-base" in name.lower()
+                                    or "-pt" in name.lower()
+                                ),
                             )
                         )
         except Exception as e:

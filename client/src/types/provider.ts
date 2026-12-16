@@ -39,6 +39,8 @@ export interface ModelInfo {
   architecture?: string | null;
   parameter_size?: string | null;
   quantization_level?: string | null;
+  has_chat_template?: boolean;
+  is_base_model?: boolean;
 }
 
 export interface LoadedModelEntry {
@@ -49,6 +51,7 @@ export interface LoadedModelEntry {
 }
 
 export interface VramStatus {
+  gpu_name?: string | null;
   total_mb: number;
   used_mb: number;
   free_mb: number;

@@ -46,14 +46,35 @@ class VramOrchestrator:
 
         from services.provider_manager import provider_manager
 
+        raw_entries: List[Dict[str, Any]] = []
         for name, p in providers.items():
             is_healthy = (await p.check_health()) and not provider_manager.is_bridge_disconnected(name)
             container_status = docker_manager.get_container_status(p.container_name) if p.container_name else {}
-            container_running = container_status.get("running", False)
+            raw_entries.append({
+                "name": name,
+                "provider": p,
+                "is_healthy": is_healthy,
+                "container_running": container_status.get("running", False),
+                "container_exists": container_status.get("exists", False),
+            })
+
+        # Mutual exclusion: never report (or leave) more than one provider online.
+        healthy_names = [e["name"] for e in raw_entries if e["is_healthy"]]
+        keeper = provider_manager.resolve_online_provider(healthy_names)
+        suppressed = {name for name in healthy_names if name != keeper}
+        for name in suppressed:
+            provider_manager.suppress_excess_provider(name)
+
+        for entry in raw_entries:
+            name = entry["name"]
+            p = entry["provider"]
+            is_healthy = entry["is_healthy"] and name not in suppressed
+            container_running = entry["container_running"]
+            container_exists = entry["container_exists"]
 
             if is_healthy:
                 status = "running"
-            elif p.is_container and (container_status.get("exists") or docker_manager.is_available()):
+            elif p.is_container and (container_exists or docker_manager.is_available()) and name not in suppressed:
                 status = "standby"
             else:
                 status = "offline"
@@ -62,16 +83,16 @@ class VramOrchestrator:
                 models = await p.list_models() if not provider_manager.is_bridge_disconnected(name) else []
                 models_count = len(models)
             except Exception:
+                models = []
                 models_count = 0
 
-            active_model = self.active_model if self.active_provider == name else None
-            if not active_model and name == "ollama" and models:
-                for m in models:
-                    if getattr(m, "is_active", False):
-                        active_model = m.name
-                        self.active_provider = "ollama"
-                        self.active_model = m.name
-                        break
+            active_model = self.active_model if (self.active_provider == name and is_healthy) else None
+            if is_healthy and not active_model and models:
+                active_entry = next((m for m in models if getattr(m, "is_active", False)), None)
+                if active_entry is not None:
+                    active_model = active_entry.name or active_entry.id
+                    self.active_provider = name
+                    self.active_model = active_model
 
             lc = provider_manager.get_snapshot(name, is_healthy, container_running)
             results.append(
@@ -96,18 +117,32 @@ class VramOrchestrator:
 
     async def get_vram_status(self) -> VramStatus:
         from schemas.provider_schemas import LoadedModelEntry
-        from services.vram_manager import get_live_vram_metrics, vram_manager
+        from services.vram_manager import (
+            get_gpu_memory_for_process_patterns,
+            get_gpu_processes,
+            get_live_vram_metrics,
+            vram_manager,
+        )
+
+        from services.host_bridge_client import bridge_gpu_processes
 
         vram = get_live_vram_metrics()
-        total_mb = vram.get("total_mb", 4096.0)
-        raw_used_mb = vram.get("used_mb", 0.0)
+        total_mb = float(vram.get("total_mb", 0.0) or 0.0)
+        raw_used_mb = float(vram.get("used_mb", 0.0) or 0.0)
+        gpu_name = vram.get("gpu_name")
+        # Prefer host-side process names (gateway PID namespace cannot resolve host processes).
+        gpu_processes = await bridge_gpu_processes()
+        if not gpu_processes or all(
+            str(p.get("process_name") or "").startswith("[") for p in gpu_processes
+        ):
+            gpu_processes = get_gpu_processes()
 
         providers = get_all_providers()
         observed: List[Dict[str, Any]] = []
-        ollama_vram_mb = 0.0
+        from services.provider_manager import provider_manager
 
         ollama_p = providers.get("ollama")
-        if ollama_p:
+        if ollama_p and not provider_manager.is_bridge_disconnected("ollama"):
             try:
                 base_url = await ollama_p._resolve_url()
                 async with httpx.AsyncClient(timeout=1.5) as client:
@@ -117,61 +152,86 @@ class VramOrchestrator:
                             m_name = pm.get("name")
                             if not m_name:
                                 continue
-                            vbytes = pm.get("size_vram") or pm.get("size") or 0
+                            vbytes = pm.get("size_vram") or 0
                             m_mb = round(vbytes / (1024 * 1024), 1)
-                            ollama_vram_mb += round((pm.get("size_vram") or 0) / (1024 * 1024), 1)
                             observed.append({"provider": "ollama", "model": m_name, "vram_mb": m_mb})
             except Exception as e:
                 logger.debug(f"Error querying Ollama VRAM: {e}")
+
+        process_patterns = {
+            "llamacpp": ("llama-server",),
+            "koboldcpp": ("kobold",),
+            "lmstudio": ("lm-studio", "lmstudio"),
+            "jan": ("jan-llama-worker",),
+        }
 
         for spec in list_docker_providers():
             eng_name = spec.id
             if eng_name == "ollama" or not spec.container_name:
                 continue
+            if provider_manager.is_bridge_disconnected(eng_name):
+                continue
             if docker_manager.get_container_status(spec.container_name).get("running", False):
                 eng_model = None
                 try:
                     eng_models = await providers[eng_name].list_models()
-                    eng_model = next((m.name for m in eng_models if m.is_active), None)
-                except Exception:
-                    pass
-                observed.append({
-                    "provider": eng_name,
-                    "model": eng_model or (self.active_model if self.active_provider == eng_name else f"{eng_name}-model"),
-                    "vram_mb": 2500.0,
-                })
+                    active_entry = next((m for m in eng_models if getattr(m, "is_active", False)), None)
+                    if active_entry is not None:
+                        eng_model = active_entry.name or active_entry.id
+                except Exception as e:
+                    logger.debug(f"Error listing active models for {eng_name}: {e}")
+                if eng_model:
+                    proc_mb = get_gpu_memory_for_process_patterns(
+                        gpu_processes, process_patterns.get(eng_name, ())
+                    )
+                    observed.append({
+                        "provider": eng_name,
+                        "model": eng_model,
+                        "vram_mb": proc_mb,
+                    })
 
         for ext_name in ("lmstudio", "jan"):
             ext_p = providers.get(ext_name)
-            if ext_p:
-                try:
-                    for m in await ext_p.list_models():
-                        if m.is_active:
-                            observed.append({"provider": ext_name, "model": m.name, "vram_mb": 1500.0})
-                            break
-                except Exception:
-                    pass
+            if not ext_p or provider_manager.is_bridge_disconnected(ext_name):
+                continue
+            try:
+                ext_models = await ext_p.list_models()
+                active_models = [m for m in ext_models if getattr(m, "is_active", False)]
+                if not active_models:
+                    continue
+                proc_mb = get_gpu_memory_for_process_patterns(
+                    gpu_processes, process_patterns.get(ext_name, ())
+                )
+                share_mb = round(proc_mb / len(active_models), 1) if active_models else 0.0
+                for m in active_models:
+                    observed.append({
+                        "provider": ext_name,
+                        "model": m.name or m.id,
+                        "vram_mb": share_mb,
+                    })
+            except Exception as e:
+                logger.debug(f"Error listing external provider models for {ext_name}: {e}")
 
         synced = vram_manager.sync_observed(observed)
-        if not synced:
-            self.active_provider = None
-            self.active_model = None
-            used_mb = 0.0
-        else:
+        if synced:
             newest = max(synced, key=lambda x: x["loaded_at"])
             self.active_provider = self.active_provider or newest["provider"]
-            self.active_model = self.active_model or newest["model"]
-            if raw_used_mb > 60:
-                used_mb = round(raw_used_mb - 25.0, 1)
-            elif ollama_vram_mb > 0:
-                used_mb = round(ollama_vram_mb, 1)
+            if self.active_provider == newest["provider"]:
+                self.active_model = newest["model"]
             else:
-                used_mb = round(sum(float(x.get("vram_mb") or 0.0) for x in synced), 1)
+                self.active_provider = newest["provider"]
+                self.active_model = newest["model"]
+        else:
+            self.active_provider = None
+            self.active_model = None
 
-        free_mb = max(0.0, total_mb - used_mb)
+        # Always report the actual GPU memory reading from hardware telemetry.
+        used_mb = round(raw_used_mb, 1)
+        free_mb = max(0.0, round(total_mb - used_mb, 1))
         pct = round((used_mb / total_mb) * 100, 1) if total_mb > 0 else 0.0
 
         return VramStatus(
+            gpu_name=gpu_name,
             total_mb=total_mb,
             used_mb=used_mb,
             free_mb=free_mb,

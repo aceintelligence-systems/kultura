@@ -44,7 +44,7 @@ def test_vram_smart_coresidency_and_lru():
     assert len(ev) == 1 and ev[0]["model"] == "nomic-embed-text:latest"
 
 
-def test_concurrent_provider_lifecycle_no_mutual_kill():
+def test_mutually_exclusive_provider_lifecycle():
     async def _run():
         pm = ProviderLifecycleManager()
         mock_docker = MagicMock()
@@ -56,18 +56,126 @@ def test_concurrent_provider_lifecycle_no_mutual_kill():
         fake_prov.display_name = "llama.cpp"
         fake_prov.check_health = AsyncMock(return_value=True)
         fake_prov.unload = AsyncMock(return_value=True)
+        fake_prov.stop_runtime = AsyncMock(return_value=True)
+        fake_prov.start_runtime = AsyncMock(return_value=(True, None))
 
         with patch("services.provider_manager.docker_manager", mock_docker), patch(
             "services.provider_manager.get_provider", return_value=fake_prov
         ):
-            await pm.start_provider("llamacpp")
-            await asyncio.sleep(0.15)
-            # Mutual exclusion removed: stop_container must NOT have been called when starting llamacpp!
-            mock_docker.stop_container.assert_not_called()
+            # Simulate Ollama (default compose engine) already online.
+            pm._states["ollama"] = {
+                "provider": "ollama", "stage": "ready", "progress": 100,
+                "label": "Online", "lifecycle_state": "online",
+            }
+            pm._active_provider = "ollama"
 
-            # Stopping only stops target container
+            await pm.start_provider("llamacpp")
+            for _ in range(50):
+                if pm._states.get("llamacpp", {}).get("lifecycle_state") in ("online", "error"):
+                    break
+                await asyncio.sleep(0.02)
+
+            # Starting llamacpp must stop every peer container first (strict mutual exclusion).
+            stopped = [call.args[0] for call in mock_docker.stop_container.await_args_list]
+            assert "kultura-ollama" in stopped
+            assert "kultura-koboldcpp" in stopped
+            assert pm.is_bridge_disconnected("ollama")
+            assert not pm.is_bridge_disconnected("llamacpp")
+            assert pm._states["llamacpp"]["lifecycle_state"] == "online"
+            # Ollama stays offline even if its endpoint is still reachable (e.g. host fallback).
+            assert pm.get_snapshot("ollama", True, True)["lifecycle_state"] == "offline"
+
+            # Stopping the active engine stops only its own container.
+            mock_docker.stop_container.reset_mock()
             await pm.stop_provider("llamacpp")
             mock_docker.stop_container.assert_called_once_with("kultura-llamacpp", timeout=10)
+            assert pm._states["llamacpp"]["lifecycle_state"] == "offline"
+
+            # Starting an external bridge also takes exclusive control away from peers.
+            mock_docker.stop_container.reset_mock()
+            await pm.start_provider("lmstudio")
+            for _ in range(50):
+                if pm._states.get("lmstudio", {}).get("lifecycle_state") in ("online", "error"):
+                    break
+                await asyncio.sleep(0.02)
+            assert pm._states["lmstudio"]["lifecycle_state"] == "online"
+            assert pm.is_bridge_disconnected("llamacpp")
+            assert pm.get_snapshot("llamacpp", True, True)["lifecycle_state"] == "offline"
+
+    asyncio.run(_run())
+
+
+
+def test_provider_specific_engine_launch():
+    from services import docker_engine_launcher as launcher
+
+    async def _run():
+        captured = []
+
+        def _make_docker():
+            client = MagicMock()
+            client.containers.get.side_effect = Exception("not found")
+            client.containers.run.side_effect = lambda **kwargs: (captured.append(kwargs), MagicMock())[1]
+            dm = MagicMock()
+            dm.client = client
+            dm.has_image.return_value = True
+            dm.compose_project = "ai_inference"
+            dm.invalidate_discovery = MagicMock()
+            return dm
+
+        with patch.object(launcher, "docker_manager", _make_docker()), patch.object(
+            launcher, "get_host_models_dir", return_value="/host/models"
+        ), patch.object(launcher, "get_network", return_value="ai_inference_kultura-net"):
+            ok, err = await launcher._recreate_single_model_container(
+                "koboldcpp", "qwen3.5-4b.gguf", None,
+                fallback_image="ghcr.io/lostruins/koboldcpp:latest",
+            )
+            assert ok and err is None
+            ok2, err2 = await launcher._recreate_single_model_container(
+                "llamacpp", "qwen3.5-4b.gguf", None,
+                fallback_image="ghcr.io/ggml-org/llama.cpp:server-cuda",
+            )
+            assert ok2 and err2 is None
+
+        kobold, llama = captured
+        assert kobold["image"] == "ghcr.io/lostruins/koboldcpp:latest"
+        assert "entrypoint" not in kobold and "command" not in kobold
+        assert kobold["environment"]["KCPP_MODEL"] == "/models/qwen3.5-4b.gguf"
+        assert "--port 5001" in kobold["environment"]["KCPP_ARGS"]
+        assert "--usecuda" in kobold["environment"]["KCPP_ARGS"]
+        assert kobold["environment"]["KCPP_DONT_TUNNEL"] == "true"
+        assert kobold["volumes"]["/host/models"]["mode"] == "ro"
+        assert any(v["bind"] == "/workspace" for v in kobold["volumes"].values())
+        assert kobold["ports"] == {"5001/tcp": 5001}
+        assert kobold["network"] == "ai_inference_kultura-net"
+
+        assert llama["image"] == "ghcr.io/ggml-org/llama.cpp:server-cuda"
+        assert llama["entrypoint"] == "/app/llama-server"
+        assert llama["command"][:2] == ["-m", "/models/qwen3.5-4b.gguf"]
+        assert llama["ports"] == {"8080/tcp": 8080}
+
+    asyncio.run(_run())
+
+def test_status_reconciliation_keeps_only_one_provider_online():
+    async def _run():
+        pm = ProviderLifecycleManager()
+        mock_docker = MagicMock()
+        mock_docker.get_container_status.return_value = {"exists": True, "running": True}
+        mock_docker.stop_container = AsyncMock(return_value=True)
+        fake_prov = MagicMock()
+        fake_prov.check_health = AsyncMock(return_value=True)
+        fake_prov.unload = AsyncMock(return_value=True)
+        fake_prov.stop_runtime = AsyncMock(return_value=True)
+        fake_prov.start_runtime = AsyncMock(return_value=(True, None))
+
+        with patch("services.provider_manager.docker_manager", mock_docker), patch(
+            "services.provider_manager.get_provider", return_value=fake_prov
+        ):
+            keeper = await pm.enforce_single_active()
+            assert keeper == "ollama"  # deterministic default engine wins on conflict
+            assert not pm.is_bridge_disconnected("ollama")
+            assert pm.is_bridge_disconnected("llamacpp")
+            assert pm.is_bridge_disconnected("koboldcpp")
 
     asyncio.run(_run())
 
@@ -186,8 +294,12 @@ if __name__ == "__main__":
     print("=" * 72)
     test_vram_smart_coresidency_and_lru()
     print(" ✅ VRAM smart co-residency & LRU eviction passed")
-    test_concurrent_provider_lifecycle_no_mutual_kill()
-    print(" ✅ Concurrent provider lifecycle (no mutual kill) passed")
+    test_mutually_exclusive_provider_lifecycle()
+    print(" ✅ Mutually-exclusive provider lifecycle (single active engine) passed")
+    test_status_reconciliation_keeps_only_one_provider_online()
+    print(" ✅ Startup/status reconciliation keeps only one provider online")
+    test_provider_specific_engine_launch()
+    print(" ✅ Provider-specific KoboldCpp vs llama.cpp engine launch identity passed")
     test_rag_magic_byte_validation_and_structured_chunks()
     print(" ✅ RAG magic-byte validation & structured chunking passed")
     test_mcp_security_hardening_and_rate_limit()

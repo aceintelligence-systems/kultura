@@ -31,7 +31,8 @@ from services.auth import get_current_user
 from services.joule_meter import joule_meter
 from services.orchestrator import orchestrator
 from services.providers import get_provider
-from services.stream_normalizer import StreamNormalizer, build_provider_payload
+from services.stream_normalizer import StreamNormalizer, build_provider_payload, estimate_prompt_tokens
+from config import settings
 from services.web_search import web_search_service, should_trigger_web_search
 
 logger = logging.getLogger("kultura.routers.chat")
@@ -106,38 +107,87 @@ async def chat_completions(
     )
 
     # 2. Persist incoming user message unless regenerating an edited prompt
+    existing_stmt = (
+        select(MessageModel)
+        .where(MessageModel.session_id == session_id)
+        .order_by(MessageModel.created_at)
+    )
+    existing_history = (await db.execute(existing_stmt)).scalars().all()
     user_msg_input = request.messages[-1] if request.messages else None
     if user_msg_input and user_msg_input.role == "user" and not request.regenerate_from_existing:
-        att_json = None
-        if user_msg_input.attachments:
-            att_dicts = [
-                {
-                    "id": a.id,
-                    "image_id": a.image_id or (a.id if a.type.startswith("image/") else None),
-                    "name": a.name,
-                    "size": a.size,
-                    "type": a.type,
-                    "image_url": a.image_url,
-                    "width": a.width,
-                    "height": a.height,
-                    "estimated_vision_tokens": a.estimated_vision_tokens,
-                    "extracted_text": a.extracted_text,
-                    "data": a.data if (a.data and len(a.data) < 200000 and not a.image_url) else None,
-                }
-                for a in user_msg_input.attachments
-            ]
-            att_json = json.dumps(att_dicts)
+        # Idempotency: skip if the last message in this session is already the same user turn
+        if existing_history:
+            last_msg = existing_history[-1]
+            if (
+                last_msg.role == "user"
+                and last_msg.content == user_msg_input.content
+                and last_msg.provider == request.provider
+                and last_msg.model == request.model
+            ):
+                # Duplicate user turn — skip persist, reuse existing session
+                pass
+            else:
+                att_json = None
+                if user_msg_input.attachments:
+                    att_dicts = [
+                        {
+                            "id": a.id,
+                            "image_id": a.image_id or (a.id if a.type.startswith("image/") else None),
+                            "name": a.name,
+                            "size": a.size,
+                            "type": a.type,
+                            "image_url": a.image_url,
+                            "width": a.width,
+                            "height": a.height,
+                            "estimated_vision_tokens": a.estimated_vision_tokens,
+                            "extracted_text": a.extracted_text,
+                            "data": a.data if (a.data and len(a.data) < 200000 and not a.image_url) else None,
+                        }
+                        for a in user_msg_input.attachments
+                    ]
+                    att_json = json.dumps(att_dicts)
 
-        user_db_msg = MessageModel(
-            session_id=session_id,
-            role="user",
-            content=user_msg_input.content,
-            attachments_json=att_json,
-            provider=request.provider,
-            model=request.model,
-        )
-        db.add(user_db_msg)
-        await db.commit()
+                user_db_msg = MessageModel(
+                    session_id=session_id,
+                    role="user",
+                    content=user_msg_input.content,
+                    attachments_json=att_json,
+                    provider=request.provider,
+                    model=request.model,
+                )
+                db.add(user_db_msg)
+                await db.commit()
+        else:
+            att_json = None
+            if user_msg_input.attachments:
+                att_dicts = [
+                    {
+                        "id": a.id,
+                        "image_id": a.image_id or (a.id if a.type.startswith("image/") else None),
+                        "name": a.name,
+                        "size": a.size,
+                        "type": a.type,
+                        "image_url": a.image_url,
+                        "width": a.width,
+                        "height": a.height,
+                        "estimated_vision_tokens": a.estimated_vision_tokens,
+                        "extracted_text": a.extracted_text,
+                        "data": a.data if (a.data and len(a.data) < 200000 and not a.image_url) else None,
+                    }
+                    for a in user_msg_input.attachments
+                ]
+                att_json = json.dumps(att_dicts)
+
+            user_db_msg = MessageModel(
+                session_id=session_id,
+                role="user",
+                content=user_msg_input.content,
+                attachments_json=att_json,
+                provider=request.provider,
+                model=request.model,
+            )
+            db.add(user_db_msg)
+            await db.commit()
 
     # 3. Pull canonical chronological conversation history from DB
     stmt = (
@@ -180,15 +230,15 @@ async def chat_completions(
     if raw_query:
         if request.attached_file_ids:
             rag_matches = await rag_service.query_documents(
-                db, current_user.id, raw_query, top_k=5, document_ids=request.attached_file_ids
+                db, current_user.id, raw_query, top_k=settings.RAG_TOP_K, document_ids=request.attached_file_ids
             )
         elif request.use_knowledge_base:
-            rag_matches = await rag_service.query_documents(db, current_user.id, raw_query, top_k=5)
+            rag_matches = await rag_service.query_documents(db, current_user.id, raw_query, top_k=settings.RAG_TOP_K)
         elif session_id:
             session_docs = await rag_service.list_documents(db, current_user.id, session_id=session_id)
             if session_docs:
                 rag_matches = await rag_service.query_documents(
-                    db, current_user.id, raw_query, top_k=5, session_id=session_id
+                    db, current_user.id, raw_query, top_k=settings.RAG_TOP_K, session_id=session_id
                 )
 
     if rag_matches:
@@ -250,8 +300,10 @@ async def chat_completions(
     )
 
     normalizer = StreamNormalizer(provider=request.provider, model=request.model)
+    normalizer.prompt_tokens = estimate_prompt_tokens(provider_payload)
 
     async def sse_event_stream() -> AsyncGenerator[str, None]:
+        nonlocal normalizer
         assistant_message_id = str(uuid.uuid4())
         trace_error: Optional[str] = None
         req_start_time = time.time()
@@ -285,6 +337,27 @@ async def chat_completions(
             raw_stream = provider.chat_completion_stream(provider_payload)
             async for event_type, data_json, metrics in normalizer.normalize_stream(raw_stream):
                 orchestrator.touch()
+                if event_type == "retry_needed":
+                    # Bug #2: Empty response — retry once with temperature bumped by +0.1
+                    retry_payload = dict(provider_payload)
+                    retry_options = dict(retry_payload.get("options") or {})
+                    retry_temp = float(retry_payload.get("temperature", 0.7)) + 0.1
+                    retry_payload["temperature"] = min(retry_temp, 1.2)
+                    retry_options["temperature"] = retry_payload["temperature"]
+                    retry_options["num_predict"] = retry_payload.get("max_tokens", 1024)
+                    retry_payload["options"] = retry_options
+                    yield f"event: {event_type}\ndata: {data_json}\n\n"
+                    # Second attempt with hotter temperature
+                    retry_stream = provider.chat_completion_stream(retry_payload)
+                    normalizer2 = StreamNormalizer(provider=request.provider, model=request.model)
+                    normalizer2.prompt_tokens = estimate_prompt_tokens(retry_payload)
+                    async for event_type2, data_json2, metrics2 in normalizer2.normalize_stream(retry_stream):
+                        orchestrator.touch()
+                        yield f"event: {event_type2}\ndata: {data_json2}\n\n"
+                    # Use the retry normalizer's metrics for final persistence
+                    final_metrics = normalizer2.get_metrics_snapshot()
+                    normalizer = normalizer2
+                    break
                 yield f"event: {event_type}\ndata: {data_json}\n\n"
 
         except Exception as e:
@@ -328,83 +401,87 @@ async def chat_completions(
                 )
                 trace_status = STATUS_ERROR if trace_error else STATUS_OK
 
-                # 6. Asynchronously persist assistant message, metadata, sources, metrics, trace and usage ledger to DB
+                # 6. Persist assistant message, metadata, sources, metrics, trace and usage ledger to DB
                 full_ans = "".join(normalizer.full_content)
                 full_think = "".join(normalizer.full_thinking) if normalizer.full_thinking else None
 
-                async with async_session_factory() as persist_db:
-                    if full_ans or full_think:
-                        asst_msg = MessageModel(
-                            id=assistant_message_id,
+                # Never persist empty/failed assistant turns (prevents history corruption on retry)
+                if not full_ans and not full_think:
+                    logger.warning("Skipping persistence of empty assistant turn")
+                else:
+                    async with async_session_factory() as persist_db:
+                        if full_ans or full_think:
+                            asst_msg = MessageModel(
+                                id=assistant_message_id,
+                                session_id=session_id,
+                                role="assistant",
+                                content=full_ans or "*[No output generated]*",
+                                thinking_content=full_think,
+                                reasoning=full_think,
+                                thinking_duration_ms=normalizer.thinking_duration_ms,
+                                provider=request.provider,
+                                model=request.model,
+                                sources_json=json.dumps(all_sources) if all_sources else None,
+                            )
+                            persist_db.add(asst_msg)
+
+                            metrics_entry = MessageMetricsModel(
+                                message_id=assistant_message_id,
+                                provider=request.provider,
+                                model=request.model,
+                                prompt_tokens=p_toks,
+                                thinking_tokens=t_toks,
+                                completion_tokens=c_toks,
+                                tokens_per_sec=final_metrics["tokens_per_sec"],
+                                ttft_ms=final_metrics["ttft_ms"],
+                                total_duration_ms=final_metrics["total_duration_ms"],
+                            )
+                            persist_db.add(metrics_entry)
+
+                        # Save trace record
+                        trace_record = RequestTraceModel(
+                            id=str(uuid.uuid4()),
+                            trace_id=trace_id,
+                            user_id=current_user.id,
                             session_id=session_id,
-                            role="assistant",
-                            content=full_ans or "*[No output generated]*",
-                            thinking_content=full_think,
-                            reasoning=full_think,
-                            thinking_duration_ms=normalizer.thinking_duration_ms,
                             provider=request.provider,
                             model=request.model,
-                            sources_json=json.dumps(all_sources) if all_sources else None,
+                            intent=intent,
+                            status=trace_status,
+                            error_message=trace_error,
+                            latency_ms=final_metrics["total_duration_ms"],
+                            ttft_ms=final_metrics["ttft_ms"],
+                            prompt_tokens=p_toks,
+                            completion_tokens=c_toks,
+                            thinking_tokens=t_toks,
+                            total_tokens=tot_toks,
+                            estimated_cost_usd=cost,
                         )
-                        persist_db.add(asst_msg)
+                        persist_db.add(trace_record)
 
-                        metrics_entry = MessageMetricsModel(
-                            message_id=assistant_message_id,
+                        # Save usage ledger entry for Phase 1 accounting
+                        api_key_id = getattr(current_user, "_api_key_id", None)
+                        ledger_entry = UsageLedgerModel(
+                            id=str(uuid.uuid4()),
+                            request_id=trace_id,
+                            user_id=current_user.id,
+                            api_key_id=api_key_id,
+                            session_id=session_id,
                             provider=request.provider,
                             model=request.model,
                             prompt_tokens=p_toks,
-                            thinking_tokens=t_toks,
-                            completion_tokens=c_toks,
-                            tokens_per_sec=final_metrics["tokens_per_sec"],
-                            ttft_ms=final_metrics["ttft_ms"],
-                            total_duration_ms=final_metrics["total_duration_ms"],
+                            completion_tokens=c_toks + t_toks,
+                            total_tokens=tot_toks,
+                            duration_ms=final_metrics["total_duration_ms"],
+                            energy_j=energy_calc["energy_j"],
+                            idle_share_j=energy_calc["idle_share_j"],
+                            cost=energy_calc["cost"],
+                            tariff_snapshot=energy_calc["tariff_snapshot"],
+                            method=energy_calc["method"],
                         )
-                        persist_db.add(metrics_entry)
+                        persist_db.add(ledger_entry)
 
-                    # Save trace record
-                    trace_record = RequestTraceModel(
-                        id=str(uuid.uuid4()),
-                        trace_id=trace_id,
-                        user_id=current_user.id,
-                        session_id=session_id,
-                        provider=request.provider,
-                        model=request.model,
-                        intent=intent,
-                        status=trace_status,
-                        error_message=trace_error,
-                        latency_ms=final_metrics["total_duration_ms"],
-                        ttft_ms=final_metrics["ttft_ms"],
-                        prompt_tokens=p_toks,
-                        completion_tokens=c_toks,
-                        thinking_tokens=t_toks,
-                        total_tokens=tot_toks,
-                        estimated_cost_usd=cost,
-                    )
-                    persist_db.add(trace_record)
-
-                    # Save usage ledger entry for Phase 1 accounting
-                    api_key_id = getattr(current_user, "_api_key_id", None)
-                    ledger_entry = UsageLedgerModel(
-                        id=str(uuid.uuid4()),
-                        request_id=trace_id,
-                        user_id=current_user.id,
-                        api_key_id=api_key_id,
-                        session_id=session_id,
-                        provider=request.provider,
-                        model=request.model,
-                        prompt_tokens=p_toks,
-                        completion_tokens=c_toks + t_toks,
-                        total_tokens=tot_toks,
-                        duration_ms=final_metrics["total_duration_ms"],
-                        energy_j=energy_calc["energy_j"],
-                        idle_share_j=energy_calc["idle_share_j"],
-                        cost=energy_calc["cost"],
-                        tariff_snapshot=energy_calc["tariff_snapshot"],
-                        method=energy_calc["method"],
-                    )
-                    persist_db.add(ledger_entry)
-
-                    await persist_db.commit()
+                        await persist_db.commit()
 
                 done_payload = {
                     "message_id": assistant_message_id,

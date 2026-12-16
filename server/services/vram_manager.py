@@ -6,6 +6,8 @@ only when memory headroom is exhausted.
 """
 
 import logging
+import shutil
+import subprocess
 import time
 from typing import Any, Dict, List, Optional
 from services.docker_manager import docker_manager
@@ -16,8 +18,8 @@ VRAM_BUFFER_MB = 300.0
 SINGLE_MODEL_ENGINES = {"llamacpp", "koboldcpp"}
 
 
-def get_live_vram_metrics() -> Dict[str, float]:
-    """Query live GPU memory via NVML (pynvml/nvidia_ml_py) first, falling back to nvidia-smi."""
+def get_live_vram_metrics() -> Dict[str, Any]:
+    """Query live GPU memory + hardware name via NVML first, falling back to nvidia-smi."""
     try:
         try:
             import nvidia_ml_py as pynvml
@@ -34,9 +36,61 @@ def get_live_vram_metrics() -> Dict[str, float]:
         used_mb = round(info.used / (1024 * 1024), 1)
         free_mb = round(info.free / (1024 * 1024), 1)
         pct = round((used_mb / total_mb) * 100, 1) if total_mb > 0 else 0.0
-        return {"total_mb": total_mb, "used_mb": used_mb, "free_mb": free_mb, "utilization_pct": pct}
+        try:
+            raw_name = pynvml.nvmlDeviceGetName(handle)
+            gpu_name = raw_name.decode("utf-8", errors="ignore") if isinstance(raw_name, bytes) else str(raw_name)
+        except Exception:
+            gpu_name = None
+        if not gpu_name:
+            gpu_name = docker_manager.get_vram_usage().get("gpu_name")
+        return {
+            "total_mb": total_mb,
+            "used_mb": used_mb,
+            "free_mb": free_mb,
+            "utilization_pct": pct,
+            "gpu_name": gpu_name,
+        }
     except Exception:
         return docker_manager.get_vram_usage()
+
+
+def get_gpu_processes() -> List[Dict[str, Any]]:
+    """Return live GPU compute processes (pid, process_name, used_mb) from nvidia-smi."""
+    if not shutil.which("nvidia-smi"):
+        return []
+    try:
+        result = subprocess.run(
+            ["nvidia-smi", "--query-compute-apps=pid,process_name,used_memory", "--format=csv,noheader,nounits"],
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=3,
+        )
+    except Exception as e:
+        logger.debug(f"nvidia-smi compute-process query failed: {e}")
+        return []
+    processes: List[Dict[str, Any]] = []
+    for line in result.stdout.strip().splitlines():
+        parts = [p.strip() for p in line.split(",")]
+        if len(parts) < 3:
+            continue
+        try:
+            pid = int(parts[0])
+            used_mb = float(parts[2])
+        except ValueError:
+            continue
+        processes.append({"pid": pid, "process_name": parts[1], "used_mb": round(used_mb, 1)})
+    return processes
+
+
+def get_gpu_memory_for_process_patterns(processes: List[Dict[str, Any]], patterns: tuple[str, ...]) -> float:
+    """Sum real GPU memory (MB) for processes whose path/name matches any lowercase substring."""
+    total = 0.0
+    for proc in processes:
+        name = str(proc.get("process_name") or "").lower()
+        if any(pat in name for pat in patterns):
+            total += float(proc.get("used_mb") or 0.0)
+    return round(total, 1)
 
 
 class VramManager:

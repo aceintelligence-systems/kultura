@@ -44,6 +44,8 @@ class Settings(BaseSettings):
     KOBOLDCPP_BASE_URL: str = os.getenv("KOBOLDCPP_BASE_URL", "http://koboldcpp:5001")
     LMSTUDIO_BASE_URL: str = os.getenv("LMSTUDIO_BASE_URL", "http://host.docker.internal:1234")
     JAN_BASE_URL: str = os.getenv("JAN_BASE_URL", "http://host.docker.internal:1337")
+    HOST_BRIDGE_URL: str = os.getenv("HOST_BRIDGE_URL", "http://host.docker.internal:8765")
+    HOST_BRIDGE_TOKEN: str = os.getenv("HOST_BRIDGE_TOKEN", "")
 
     # Optional Capability Sidecars (Voice, RAG, MCP)
     WHISPER_BASE_URL: str = os.getenv("WHISPER_BASE_URL", "http://whisper:9000")
@@ -87,6 +89,9 @@ class Settings(BaseSettings):
     GPU_CAPEX_USD: float = float(os.getenv("GPU_CAPEX_USD", "1500.0"))
     GPU_LIFETIME_HOURS: float = float(os.getenv("GPU_LIFETIME_HOURS", "17520.0"))
     DEFAULT_KEY_MONTHLY_BUDGET_USD: float = float(os.getenv("DEFAULT_KEY_MONTHLY_BUDGET_USD", "0.0"))
+
+    # RAG Retrieval
+    RAG_TOP_K: int = int(os.getenv("RAG_TOP_K", "5"))
 
     # Web Search Providers
     SEARXNG_URL: str | None = os.getenv("SEARXNG_URL", None)
