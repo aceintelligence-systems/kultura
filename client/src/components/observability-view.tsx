@@ -81,12 +81,24 @@ export function ObservabilityView({ onBackToChat }: ObservabilityViewProps) {
 
   const handleExportCSV = () => {
     if (!traces.length) return;
+    const escapeCsv = (val: unknown) => {
+      const str = String(val ?? "");
+      return /[",\n\r]/.test(str) ? `"${str.replace(/"/g, '""')}"` : str;
+    };
     const headers = ["Timestamp", "Trace ID", "Model", "Intent", "Latency(ms)", "Prompt Tokens", "Completion Tokens", "Total Tokens", "Status"];
-    const rows = traces.map((t) => [t.created_at, t.trace_id, t.model, t.intent, t.latency_ms, t.prompt_tokens, t.completion_tokens, t.total_tokens, t.status]);
+    const rows = traces.map((t) =>
+      [t.created_at, t.trace_id, t.model, t.intent, t.latency_ms, t.prompt_tokens, t.completion_tokens, t.total_tokens, t.status].map(escapeCsv).join(",")
+    );
+    const csvContent = [headers.join(","), ...rows].join("\n");
+    const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
-    a.href = encodeURI("data:text/csv;charset=utf-8," + [headers.join(","), ...rows.map((e) => e.join(","))].join("\n"));
+    a.href = url;
     a.download = `kultura-traces-${windowRange}-${Date.now()}.csv`;
+    document.body.appendChild(a);
     a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
   };
 
   return (

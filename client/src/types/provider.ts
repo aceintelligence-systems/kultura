@@ -1,3 +1,17 @@
+export interface ModelCapabilities {
+  model_id: string;
+  provider: string;
+  tier: "compact" | "standard" | "base_completion";
+  supports_chat: boolean;
+  supports_thinking: boolean;
+  supports_vision: boolean;
+  default_context_window: number;
+  supported_think_levels: Array<"fast" | "low" | "medium" | "high">;
+  default_think_level: "fast" | "low" | "medium" | "high";
+  think_budgets: Record<string, number>;
+  answer_reserve_tokens: number;
+}
+
 export interface ProviderStatus {
   name: string;
   display_name: string;
@@ -5,6 +19,7 @@ export interface ProviderStatus {
   is_container: boolean;
   container_running: boolean;
   active_model?: string | null;
+  active_capabilities?: ModelCapabilities | null;
   base_url: string;
   models_count: number;
   provider_mode?: "docker_managed" | "external_bridge";
@@ -41,6 +56,7 @@ export interface ModelInfo {
   quantization_level?: string | null;
   has_chat_template?: boolean;
   is_base_model?: boolean;
+  capabilities?: ModelCapabilities | null;
 }
 
 export interface LoadedModelEntry {

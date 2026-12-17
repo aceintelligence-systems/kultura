@@ -59,7 +59,7 @@ export function AttachmentMenuPopover({
       <input
         ref={docInputRef}
         type="file"
-        accept=".pdf,.json,.docx,.txt,.md,.markdown"
+        accept=".pdf,.json,.docx,.txt,.md,.markdown,.csv"
         multiple
         className="hidden"
         onChange={(e) => {

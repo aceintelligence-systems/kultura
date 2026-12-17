@@ -4,8 +4,9 @@ import time
 from typing import Optional, Dict, Any, List, AsyncGenerator
 import httpx
 from core.config import settings
+from core.model_capabilities import enrich_model_info, resolve_model_capabilities
 from core.registry import list_docker_providers
-from schemas.provider_schemas import ProviderStatus, VramStatus
+from schemas.provider_schemas import ModelCapabilitiesSchema, ProviderStatus, VramStatus
 from services.docker_manager import docker_manager
 from services.providers import get_provider, get_all_providers
 
@@ -47,9 +48,21 @@ class VramOrchestrator:
         from services.provider_manager import provider_manager
 
         raw_entries: List[Dict[str, Any]] = []
+        recent_activity = (time.time() - self.last_activity) < 30.0
         for name, p in providers.items():
-            is_healthy = (await p.check_health()) and not provider_manager.is_bridge_disconnected(name)
             container_status = docker_manager.get_container_status(p.container_name) if p.container_name else {}
+            is_healthy = (await p.check_health()) and not provider_manager.is_bridge_disconnected(name)
+            # During heavy prefill/generation on single-slot engines, /health can momentarily lag.
+            # Keep the active streaming provider marked healthy while its container is still running.
+            if (
+                not is_healthy
+                and recent_activity
+                and self.active_provider == name
+                and p.is_container
+                and container_status.get("running", False)
+                and not provider_manager.is_bridge_disconnected(name)
+            ):
+                is_healthy = True
             raw_entries.append({
                 "name": name,
                 "provider": p,
@@ -94,6 +107,15 @@ class VramOrchestrator:
                     self.active_provider = name
                     self.active_model = active_model
 
+            active_caps = None
+            if active_model:
+                matched = next((m for m in models if m.name == active_model or m.id == active_model), None)
+                if matched is not None:
+                    enrich_model_info(matched)
+                    active_caps = matched.capabilities
+                else:
+                    active_caps = ModelCapabilitiesSchema(**resolve_model_capabilities(active_model, name).to_dict())
+
             lc = provider_manager.get_snapshot(name, is_healthy, container_running)
             results.append(
                 ProviderStatus(
@@ -103,6 +125,7 @@ class VramOrchestrator:
                     is_container=p.is_container,
                     container_running=container_running,
                     active_model=active_model,
+                    active_capabilities=active_caps,
                     base_url=p.get_base_url(),
                     models_count=models_count,
                     provider_mode=lc["provider_mode"],
@@ -180,6 +203,8 @@ class VramOrchestrator:
                         eng_model = active_entry.name or active_entry.id
                 except Exception as e:
                     logger.debug(f"Error listing active models for {eng_name}: {e}")
+                if not eng_model and self.active_provider == eng_name and self.active_model:
+                    eng_model = self.active_model
                 if eng_model:
                     proc_mb = get_gpu_memory_for_process_patterns(
                         gpu_processes, process_patterns.get(eng_name, ())
@@ -272,14 +297,17 @@ class VramOrchestrator:
         3. Only evicts oldest loaded model (LRU) when free_vram is insufficient.
         """
         from services.vram_manager import vram_manager
+        from services.provider_manager import provider_manager
 
         async with self._lock:
+            provider_manager.begin_model_load(provider_name)
             target = get_provider(provider_name)
             cur_vram = await self.get_vram_status()
             already_resident = any(
                 m.provider == provider_name and m.model == model_name for m in cur_vram.loaded_models
             )
             if already_resident and await target.check_health():
+                provider_manager.finish_model_load(provider_name)
                 self.active_provider = provider_name
                 self.active_model = model_name
                 self.touch()
@@ -329,6 +357,7 @@ class VramOrchestrator:
 
             ready = await target.check_health()
             if ready:
+                provider_manager.finish_model_load(provider_name)
                 vram_manager.mark_loaded(provider_name, model_name, est_mb)
                 self.active_provider = provider_name
                 self.active_model = model_name

@@ -28,6 +28,15 @@ def build_provider_payload(
     target_supports_vision: bool = True,
     has_rag_sources: bool = False,
     user_id: Optional[str] = None,
+    thinking_directive: Optional[str] = None,
+    answer_reserve_tokens: int = 1024,
+    response_format: Optional[Dict[str, Any]] = None,
+    tools: Optional[List[Dict[str, Any]]] = None,
+    tool_choice: Optional[Any] = None,
+    parallel_tool_calls: Optional[bool] = None,
+    top_p: Optional[float] = None,
+    seed: Optional[int] = None,
+    extra_stop: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     """
     Normalizes chat messages into OpenAI-compatible payload with cross-model context handoff:
@@ -43,9 +52,13 @@ def build_provider_payload(
         if isinstance(m, dict):
             raw_msgs.append(dict(m))
         else:
+            raw_content = m.content
             raw_msgs.append({
                 "role": m.role,
-                "content": m.content,
+                "content": raw_content,
+                "name": getattr(m, "name", None),
+                "tool_call_id": getattr(m, "tool_call_id", None),
+                "tool_calls": getattr(m, "tool_calls", None),
                 "attachments": [
                     {
                         "id": getattr(a, "id", ""),
@@ -57,7 +70,7 @@ def build_provider_payload(
                         "extracted_text": getattr(a, "extracted_text", None),
                     }
                     for a in (m.attachments or [])
-                ] if m.attachments else None
+                ] if getattr(m, "attachments", None) else None
             })
 
     # Apply sliding vision window (last 2 image turns) & hydrate disk-backed normalized assets
@@ -85,10 +98,31 @@ def build_provider_payload(
         num_ctx=effective_num_ctx,
         target_supports_vision=target_supports_vision,
         has_rag_sources=has_rag_sources,
+        thinking_directive=thinking_directive,
+        response_format=response_format,
     )
 
     formatted_messages: List[Dict[str, Any]] = []
     for msg in context_msgs:
+        if msg.get("role") == "tool":
+            tool_entry: Dict[str, Any] = {
+                "role": "tool",
+                "content": msg.get("content", ""),
+            }
+            if msg.get("tool_call_id"):
+                tool_entry["tool_call_id"] = msg["tool_call_id"]
+            if msg.get("name"):
+                tool_entry["name"] = msg["name"]
+            formatted_messages.append(tool_entry)
+            continue
+
+        if msg.get("raw_content_parts") and target_supports_vision:
+            formatted_messages.append({
+                "role": msg.get("role", "user"),
+                "content": msg["raw_content_parts"],
+            })
+            continue
+
         # Check if message has image attachments
         image_attachments = [
             att for att in (msg.get("attachments") or [])
@@ -113,16 +147,19 @@ def build_provider_payload(
                 "content": content_parts
             })
         else:
-            formatted_messages.append({
+            out_msg: Dict[str, Any] = {
                 "role": msg.get("role", "user"),
-                "content": msg.get("content", "")
-            })
+                "content": msg.get("content", ""),
+            }
+            if msg.get("tool_calls"):
+                out_msg["tool_calls"] = msg["tool_calls"]
+            formatted_messages.append(out_msg)
 
-    # If reasoning_budget is set and max_tokens <= reasoning_budget,
-    # bump max_tokens so the model always has room for the answer after thinking.
+    # Always reserve answer_reserve_tokens OUTSIDE the think_budget so thinking cannot starve the answer.
     if enable_thinking and reasoning_budget and reasoning_budget > 0:
-        if effective_max_tokens <= reasoning_budget:
-            effective_max_tokens = reasoning_budget + 1024
+        min_total = reasoning_budget + max(256, answer_reserve_tokens)
+        if effective_max_tokens < min_total:
+            effective_max_tokens = min_total
 
     stop_tokens = [
         "<|im_end|>",
@@ -135,6 +172,10 @@ def build_provider_payload(
         "<grounding_instructions>",
         "</grounding_instructions>",
     ]
+    if extra_stop:
+        for s in extra_stop:
+            if s and s not in stop_tokens:
+                stop_tokens.append(s)
 
     payload: Dict[str, Any] = {
         "model": model,
@@ -154,6 +195,20 @@ def build_provider_payload(
             "stop": stop_tokens,
         },
     }
+    if top_p is not None:
+        payload["top_p"] = top_p
+        payload["options"]["top_p"] = top_p
+    if seed is not None:
+        payload["seed"] = seed
+        payload["options"]["seed"] = seed
+    if response_format is not None:
+        payload["response_format"] = response_format
+    if tools:
+        payload["tools"] = tools
+        if tool_choice is not None:
+            payload["tool_choice"] = tool_choice
+        if parallel_tool_calls is not None:
+            payload["parallel_tool_calls"] = parallel_tool_calls
 
     # 2. Thinking / Reasoning configuration per provider
     if not enable_thinking or (reasoning_budget is not None and reasoning_budget == 0):
@@ -210,9 +265,10 @@ class StreamNormalizer:
     Calculates live TTFT and tokens/sec telemetry.
     """
 
-    def __init__(self, provider: str, model: str):
+    def __init__(self, provider: str, model: str, think_budget: Optional[int] = None):
         self.provider = provider
         self.model = model
+        self.think_budget = think_budget
         self.start_time = time.perf_counter()
         self.first_token_time: Optional[float] = None
         self.ttft_ms: float = 0.0
@@ -231,6 +287,8 @@ class StreamNormalizer:
         self.thinking_tokens: int = 0
         self.completion_tokens: int = 0
         self.prompt_tokens: int = 0
+        self.tool_calls: List[Dict[str, Any]] = []
+        self.finish_reason: Optional[str] = None
 
     def _estimate_tokens(self, text: str) -> int:
         if not text:
@@ -298,10 +356,26 @@ class StreamNormalizer:
 
                 # Guard: Detect if model reached max token limit while still inside thinking tags
                 finish_reason = choices[0].get("finish_reason")
+                if finish_reason:
+                    self.finish_reason = finish_reason
                 if finish_reason in ("length", "max_tokens"):
                     if self.in_think_tag:
                         self.in_think_tag = False
-                    if not self.full_content:
+                    if not self.full_content and not self.tool_calls:
+                        if self.think_budget is not None and (self.thinking_tokens > 0 or self.full_thinking):
+                            if hasattr(raw_stream, "aclose"):
+                                await raw_stream.aclose()
+                            metrics_snap = self.get_metrics_snapshot()
+                            yield (
+                                "think_budget_reached",
+                                json.dumps({
+                                    "think_tokens": self.thinking_tokens,
+                                    "think_budget": self.think_budget,
+                                    "metrics": metrics_snap,
+                                }),
+                                metrics_snap,
+                            )
+                            return
                         notice = (
                             "\n\n⚠️ Model reached its token limit while thinking and did not produce a final answer. "
                             "Try switching to ⚡ Fast mode or lowering the Think budget."
@@ -312,6 +386,32 @@ class StreamNormalizer:
                     break
 
                 delta = choices[0].get("delta", {})
+
+                # 0. Accumulate OpenAI-compatible tool_calls deltas
+                tc_deltas = delta.get("tool_calls")
+                if isinstance(tc_deltas, list) and tc_deltas:
+                    for tc in tc_deltas:
+                        if not isinstance(tc, dict):
+                            continue
+                        idx = int(tc.get("index", 0))
+                        while len(self.tool_calls) <= idx:
+                            self.tool_calls.append({
+                                "id": f"call_{idx}",
+                                "type": "function",
+                                "function": {"name": "", "arguments": ""},
+                            })
+                        entry = self.tool_calls[idx]
+                        if tc.get("id"):
+                            entry["id"] = tc["id"]
+                        if tc.get("type"):
+                            entry["type"] = tc["type"]
+                        fn = tc.get("function") or {}
+                        if fn.get("name"):
+                            entry["function"]["name"] = fn["name"]
+                        if fn.get("arguments"):
+                            entry["function"]["arguments"] += str(fn["arguments"])
+                    metrics_snap = self.get_metrics_snapshot()
+                    yield ("tool_call_delta", json.dumps(tc_deltas), metrics_snap)
 
                 # 1. Check native reasoning / reasoning_content / thinking fields (Ollama/llama.cpp/DeepSeek)
                 reasoning = delta.get("reasoning") or delta.get("reasoning_content") or delta.get("thinking")
@@ -329,6 +429,25 @@ class StreamNormalizer:
                         json.dumps({"chunk": reasoning, "duration_ms": elapsed_thinking, "metrics": metrics_snap}),
                         metrics_snap,
                     )
+                    if (
+                        self.think_budget
+                        and self.think_budget > 0
+                        and not self.full_content
+                        and self.thinking_tokens >= self.think_budget
+                    ):
+                        if hasattr(raw_stream, "aclose"):
+                            await raw_stream.aclose()
+                        self.in_think_tag = False
+                        yield (
+                            "think_budget_reached",
+                            json.dumps({
+                                "think_tokens": self.thinking_tokens,
+                                "think_budget": self.think_budget,
+                                "metrics": metrics_snap,
+                            }),
+                            metrics_snap,
+                        )
+                        return
 
                 # 2. Check delta.content and handle inline <think>...</think>
                 content = delta.get("content")
@@ -439,6 +558,27 @@ class StreamNormalizer:
                                     metrics_snap,
                                 )
                                 combined = ""
+                        if (
+                            self.think_budget
+                            and self.think_budget > 0
+                            and self.in_think_tag
+                            and not self.full_content
+                            and self.thinking_tokens >= self.think_budget
+                        ):
+                            if hasattr(raw_stream, "aclose"):
+                                await raw_stream.aclose()
+                            self.in_think_tag = False
+                            self.partial_tag_buffer = ""
+                            yield (
+                                "think_budget_reached",
+                                json.dumps({
+                                    "think_tokens": self.thinking_tokens,
+                                    "think_budget": self.think_budget,
+                                    "metrics": metrics_snap,
+                                }),
+                                metrics_snap,
+                            )
+                            return
 
             # Flush any trailing buffered characters
             if self.partial_tag_buffer:
@@ -459,11 +599,22 @@ class StreamNormalizer:
             if self.in_think_tag:
                 self.in_think_tag = False
 
-            # If the model produced NO answer content (only thought tokens or empty response)
-            # Signal retry-needed instead of emitting a fallback message into the stream.
-            if not self.full_content:
+            # If the model produced NO answer content (and NO tool calls)
+            # Signal think_budget_reached (when budgeted thinking occurred) or retry-needed.
+            if not self.full_content and not self.tool_calls:
                 if self.thinking_tokens > 0 or self.full_thinking:
                     metrics_snap = self.get_metrics_snapshot()
+                    if self.think_budget is not None and self.think_budget > 0:
+                        yield (
+                            "think_budget_reached",
+                            json.dumps({
+                                "think_tokens": self.thinking_tokens,
+                                "think_budget": self.think_budget,
+                                "metrics": metrics_snap,
+                            }),
+                            metrics_snap,
+                        )
+                        return
                     yield (
                         "retry_needed",
                         json.dumps({

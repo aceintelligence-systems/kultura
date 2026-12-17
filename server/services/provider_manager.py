@@ -42,6 +42,26 @@ class ProviderLifecycleManager:
         """True when the gateway has deliberately taken this provider offline."""
         return pid in self._inactive_providers
 
+    def begin_model_load(self, pid: str) -> None:
+        """Transfer active ownership to `pid` before loading weights so mutual exclusion never suppresses it."""
+        if pid not in PROVIDER_REGISTRY:
+            return
+        prev = self._active_provider
+        self._inactive_providers.discard(pid)
+        self._desired_start = pid
+        self._active_provider = pid
+        if prev and prev != pid:
+            self.suppress_excess_provider(prev)
+
+    def finish_model_load(self, pid: str) -> None:
+        """Mark `pid` online once model weights are ready in VRAM."""
+        if pid not in PROVIDER_REGISTRY:
+            return
+        self._inactive_providers.discard(pid)
+        self._desired_start = pid
+        self._active_provider = pid
+        self._set_state(pid, "ready", 100, "Online", "online")
+
     def _set_state(
         self, pid: str, stage: str, progress: int, label: str, state_name: str, error: Optional[str] = None
     ) -> None:

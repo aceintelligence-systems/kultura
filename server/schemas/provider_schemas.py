@@ -1,5 +1,19 @@
-from typing import Optional, List
+from typing import Optional, List, Dict, Literal
 from pydantic import BaseModel, Field
+
+
+class ModelCapabilitiesSchema(BaseModel):
+    model_id: str
+    provider: str
+    tier: Literal["compact", "standard", "base_completion"]
+    supports_chat: bool
+    supports_thinking: bool
+    supports_vision: bool
+    default_context_window: int
+    supported_think_levels: List[str]
+    default_think_level: str
+    think_budgets: Dict[str, int]
+    answer_reserve_tokens: int = 1024
 
 
 class ModelInfo(BaseModel):
@@ -16,6 +30,9 @@ class ModelInfo(BaseModel):
     architecture: Optional[str] = None
     parameter_size: Optional[str] = None
     quantization_level: Optional[str] = None
+    has_chat_template: bool = True
+    is_base_model: bool = False
+    capabilities: Optional[ModelCapabilitiesSchema] = None
 
 
 class ProviderStatus(BaseModel):
@@ -25,6 +42,7 @@ class ProviderStatus(BaseModel):
     is_container: bool
     container_running: bool
     active_model: Optional[str] = None
+    active_capabilities: Optional[ModelCapabilitiesSchema] = None
     base_url: str
     models_count: int = 0
     provider_mode: str = "docker_managed"  # "docker_managed" | "external_bridge"

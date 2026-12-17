@@ -10,12 +10,14 @@ const API_BASE = process.env.NEXT_PUBLIC_SERVER_URL || "http://localhost:8000";
 export const DEFAULT_INFERENCE_SETTINGS: ChatInferenceSettings = {
   system_prompt: "",
   enable_thinking: false,
-  reasoning_budget: null,
+  think_level: "fast",
+  reasoning_budget: 0,
   temperature: 0.7,
   repeat_penalty: 1.1,
   max_tokens: 2048,
   web_search: false,
   use_knowledge_base: false,
+  use_mcp_tools: false,
 };
 
 interface UseChatOptions {
@@ -118,7 +120,6 @@ export function useChat({
       const isImage = file.type.startsWith("image/");
       const maxBytes = isImage ? 10 * 1024 * 1024 : 25 * 1024 * 1024;
       if (file.size > maxBytes) {
-        alert(`File "${file.name}" exceeds the ${isImage ? "10MB" : "25MB"} limit.`);
         return;
       }
 
@@ -127,7 +128,6 @@ export function useChat({
           (a) => a.type.startsWith("image/") || Boolean(a.imageId)
         ).length;
         if (currentImages >= 4) {
-          alert("Maximum 4 images per message allowed.");
           return;
         }
       }
@@ -228,26 +228,44 @@ export function useChat({
     async (
       historyMsgs: Message[],
       assistantId: string,
-      opts: { attachedFileIds?: string[]; regenerateFromExisting?: boolean; clientMsgId?: string } = {}
+      opts: {
+        attachedFileIds?: string[];
+        regenerateFromExisting?: boolean;
+        clientMsgId?: string;
+        clientUserMsgId?: string;
+      } = {}
     ) => {
+      let activeAssistantId = assistantId;
       try {
         abortControllerRef.current = new AbortController();
         const clientMsgId = opts.clientMsgId || crypto.randomUUID();
+        const resolvedThinkLevel =
+          settings.think_level ||
+          (!settings.enable_thinking || settings.reasoning_budget === 0
+            ? "fast"
+            : (settings.reasoning_budget ?? 1024) <= 512
+              ? "low"
+              : (settings.reasoning_budget ?? 1024) <= 1024
+                ? "medium"
+                : "high");
         const payload = {
           session_id: sessionId || undefined,
           provider: selectedProvider,
           model: selectedModel,
           system_prompt: settings.system_prompt?.trim() || undefined,
-          enable_thinking: settings.enable_thinking,
-          reasoning_budget: settings.enable_thinking ? (settings.reasoning_budget ?? null) : 0,
+          enable_thinking: settings.enable_thinking && resolvedThinkLevel !== "fast",
+          think_level: resolvedThinkLevel,
+          reasoning_budget:
+            settings.enable_thinking && resolvedThinkLevel !== "fast"
+              ? (settings.reasoning_budget ?? null)
+              : 0,
           temperature: settings.temperature,
           repeat_penalty: settings.repeat_penalty,
-          max_tokens: settings.enable_thinking
-            ? Math.max(settings.max_tokens || 4096, 4096)
-            : settings.max_tokens,
+          max_tokens: settings.max_tokens,
           num_ctx: settings.num_ctx ?? undefined,
           web_search: settings.web_search ?? false,
           use_knowledge_base: settings.use_knowledge_base ?? false,
+          use_mcp_tools: settings.use_mcp_tools ?? false,
           attached_file_ids: opts.attachedFileIds?.length ? opts.attachedFileIds : undefined,
           regenerate_from_existing: opts.regenerateFromExisting ?? false,
           client_msg_id: clientMsgId,
@@ -307,7 +325,24 @@ export function useChat({
                   if (eventType === "content" && parsed.chunk) {
                     updateMessages((prev) =>
                       prev.map((m) =>
-                        m.id === assistantId ? { ...m, content: m.content + parsed.chunk } : m
+                        m.id === activeAssistantId ? { ...m, content: m.content + parsed.chunk } : m
+                      )
+                    );
+                  } else if (eventType === "error") {
+                    const errMsg = parsed.error || parsed.message || "Inference failed";
+                    updateMessages((prev) =>
+                      prev.map((m) =>
+                        m.id === activeAssistantId
+                          ? {
+                              ...m,
+                              isThinking: false,
+                              isStreaming: false,
+                              isSearching: false,
+                              content: m.content
+                                ? `${m.content}\n\n*[Error: ${errMsg}]*`
+                                : `*[Error: ${errMsg}]*`,
+                            }
+                          : m
                       )
                     );
                   }
@@ -340,41 +375,60 @@ export function useChat({
             try {
               const parsed = JSON.parse(dataStr);
               if (eventType === "status") {
-                if (parsed.stage === "searching") {
+                if (parsed.stage === "searching" || parsed.phase === "searching_web") {
                   updateMessages((prev) =>
-                    prev.map((m) => (m.id === assistantId ? { ...m, isSearching: true } : m))
+                    prev.map((m) =>
+                      m.id === activeAssistantId
+                        ? {
+                            ...m,
+                            isSearching: true,
+                            kbChecked: parsed.kb_checked ?? m.kbChecked,
+                            kbMatches: parsed.kb_matches ?? m.kbMatches,
+                          }
+                        : m
+                    )
                   );
                 } else if (parsed.stage === "search_fallback") {
                   updateMessages((prev) =>
                     prev.map((m) =>
-                      m.id === assistantId
+                      m.id === activeAssistantId
                         ? { ...m, isSearching: false, searchNotice: parsed.message }
                         : m
                     )
                   );
-                } else if (parsed.provider || parsed.model) {
+                } else {
                   updateMessages((prev) =>
                     prev.map((m) =>
-                      m.id === assistantId
+                      m.id === activeAssistantId
                         ? {
                             ...m,
                             provider: parsed.provider || m.provider,
                             model: parsed.model || m.model,
+                            isSearching: parsed.phase === "searching_web" ? true : false,
+                            isThinking: parsed.phase === "answering" ? false : m.isThinking,
+                            kbChecked: parsed.kb_checked ?? m.kbChecked,
+                            webChecked: parsed.web_checked ?? m.webChecked,
+                            kbMatches: parsed.kb_matches ?? m.kbMatches,
+                            webMatches: parsed.web_matches ?? m.webMatches,
+                            sourceMode: parsed.source_mode ?? m.sourceMode,
+                            thinkLevel: parsed.think_level ?? m.thinkLevel,
+                            thinkBudget: parsed.think_budget ?? m.thinkBudget,
+                            thinkCapped: parsed.think_capped ?? m.thinkCapped,
                           }
                         : m
                     )
                   );
                 }
-              } else if (eventType === "sources") {
+              } else if (eventType === "sources" || eventType === "citations") {
                 updateMessages((prev) =>
                   prev.map((m) =>
-                    m.id === assistantId ? { ...m, sources: parsed, isSearching: false } : m
+                    m.id === activeAssistantId ? { ...m, sources: parsed, isSearching: false } : m
                   )
                 );
-              } else if (eventType === "thinking") {
+              } else if (eventType === "thinking" || eventType === "thinking_token") {
                 updateMessages((prev) =>
                   prev.map((m) =>
-                    m.id === assistantId
+                    m.id === activeAssistantId
                       ? {
                           ...m,
                           isThinking: true,
@@ -388,10 +442,10 @@ export function useChat({
                       : m
                   )
                 );
-              } else if (eventType === "content") {
+              } else if (eventType === "content" || eventType === "token") {
                 updateMessages((prev) =>
                   prev.map((m) =>
-                    m.id === assistantId
+                    m.id === activeAssistantId
                       ? {
                           ...m,
                           isThinking: false,
@@ -404,10 +458,60 @@ export function useChat({
                       : m
                   )
                 );
+              } else if (eventType === "tool_call") {
+                updateMessages((prev) =>
+                  prev.map((m) => {
+                    if (m.id !== activeAssistantId) return m;
+                    const existing = m.toolCalls || [];
+                    const tcId = String(parsed.id || `${parsed.name}-${existing.length}`);
+                    if (existing.some((t) => t.id === tcId)) return m;
+                    return {
+                      ...m,
+                      isThinking: false,
+                      toolCalls: [
+                        ...existing,
+                        {
+                          id: tcId,
+                          name: String(parsed.name || "tool"),
+                          arguments: parsed.arguments || {},
+                          status: "running" as const,
+                        },
+                      ],
+                    };
+                  })
+                );
+              } else if (eventType === "tool_result") {
+                updateMessages((prev) =>
+                  prev.map((m) => {
+                    if (m.id !== activeAssistantId) return m;
+                    const existing = m.toolCalls || [];
+                    const tcId = String(parsed.id || "");
+                    const statusVal = parsed.error ? ("error" as const) : ("done" as const);
+                    const matched = existing.some((t) => t.id === tcId);
+                    const updated = matched
+                      ? existing.map((t) =>
+                          t.id === tcId
+                            ? { ...t, result: parsed.result, error: parsed.error ?? null, status: statusVal }
+                            : t
+                        )
+                      : [
+                          ...existing,
+                          {
+                            id: tcId || `${parsed.name}-${existing.length}`,
+                            name: String(parsed.name || "tool"),
+                            arguments: parsed.arguments || {},
+                            result: parsed.result,
+                            error: parsed.error ?? null,
+                            status: statusVal,
+                          },
+                        ];
+                    return { ...m, toolCalls: updated };
+                  })
+                );
               } else if (eventType === "metrics") {
                 updateMessages((prev) =>
                   prev.map((m) =>
-                    m.id === assistantId
+                    m.id === activeAssistantId
                       ? {
                           ...m,
                           tokenCount: parsed.completion_tokens,
@@ -416,6 +520,46 @@ export function useChat({
                           tokPerSec: parsed.tokens_per_sec,
                           ttftMs: parsed.ttft_ms,
                           responseTimeMs: parsed.total_duration_ms,
+                          thinkLevel: parsed.think_level ?? m.thinkLevel,
+                          thinkBudget: parsed.think_budget ?? m.thinkBudget,
+                          thinkCapped: parsed.think_capped ?? m.thinkCapped,
+                        }
+                      : m
+                  )
+                );
+              } else if (eventType === "telemetry") {
+                updateMessages((prev) =>
+                  prev.map((m) =>
+                    m.id === activeAssistantId
+                      ? {
+                          ...m,
+                          thinkLevel: parsed.think_level ?? m.thinkLevel,
+                          thinkingTokens: parsed.think_tokens ?? m.thinkingTokens,
+                          thinkBudget: parsed.think_budget ?? m.thinkBudget,
+                          thinkCapped: parsed.think_capped ?? m.thinkCapped,
+                          tokenCount: parsed.answer_tokens ?? m.tokenCount,
+                          tokPerSec: parsed.tok_per_s ?? m.tokPerSec,
+                          ttftMs: parsed.ttft_ms ?? m.ttftMs,
+                          kbMatches: parsed.kb_matches ?? m.kbMatches,
+                          webMatches: parsed.web_matches ?? m.webMatches,
+                          sourceMode: parsed.source_mode ?? m.sourceMode,
+                        }
+                      : m
+                  )
+                );
+              } else if (eventType === "error") {
+                const errMsg = parsed.error || parsed.message || "Inference failed";
+                updateMessages((prev) =>
+                  prev.map((m) =>
+                    m.id === activeAssistantId
+                      ? {
+                          ...m,
+                          isThinking: false,
+                          isStreaming: false,
+                          isSearching: false,
+                          content: m.content
+                            ? `${m.content}\n\n*[Error: ${errMsg}]*`
+                            : `*[Error: ${errMsg}]*`,
                         }
                       : m
                   )
@@ -424,24 +568,38 @@ export function useChat({
                 if (parsed.session_id && onSessionCreated && !sessionId) {
                   onSessionCreated(parsed.session_id);
                 }
+                const nextAssistantId = parsed.message_id || activeAssistantId;
+                const prevAssistantId = activeAssistantId;
+                activeAssistantId = nextAssistantId;
                 updateMessages((prev) =>
-                  prev.map((m) =>
-                    m.id === assistantId
-                      ? {
-                          ...m,
-                          isThinking: false,
-                          isStreaming: false,
-                          isSearching: false,
-                          energyJ: parsed.energy_j !== undefined ? parsed.energy_j : m.energyJ,
-                          idleShareJ: parsed.idle_share_j !== undefined ? parsed.idle_share_j : m.idleShareJ,
-                          cost: parsed.cost !== undefined ? parsed.cost : m.cost,
-                          currency: parsed.currency || m.currency || "USD",
-                          energyMethod: parsed.method || m.energyMethod,
-                          tariff: parsed.tariff !== undefined ? parsed.tariff : m.tariff,
-                          idlePowerW: parsed.idle_power_w !== undefined ? parsed.idle_power_w : m.idlePowerW,
-                        }
-                      : m
-                  )
+                  prev.map((m) => {
+                    if (opts.clientUserMsgId && parsed.user_message_id && m.id === opts.clientUserMsgId) {
+                      return { ...m, id: parsed.user_message_id };
+                    }
+                    if (m.id === prevAssistantId) {
+                      return {
+                        ...m,
+                        id: nextAssistantId,
+                        isThinking: false,
+                        isStreaming: false,
+                        isSearching: false,
+                        thinkLevel: parsed.think_level ?? m.thinkLevel,
+                        thinkBudget: parsed.think_budget ?? m.thinkBudget,
+                        thinkCapped: parsed.think_capped ?? m.thinkCapped,
+                        kbMatches: parsed.kb_matches ?? m.kbMatches,
+                        webMatches: parsed.web_matches ?? m.webMatches,
+                        sourceMode: parsed.source_mode ?? m.sourceMode,
+                        energyJ: parsed.energy_j !== undefined ? parsed.energy_j : m.energyJ,
+                        idleShareJ: parsed.idle_share_j !== undefined ? parsed.idle_share_j : m.idleShareJ,
+                        cost: parsed.cost !== undefined ? parsed.cost : m.cost,
+                        currency: parsed.currency || m.currency || "USD",
+                        energyMethod: parsed.method || m.energyMethod,
+                        tariff: parsed.tariff !== undefined ? parsed.tariff : m.tariff,
+                        idlePowerW: parsed.idle_power_w !== undefined ? parsed.idle_power_w : m.idlePowerW,
+                      };
+                    }
+                    return m;
+                  })
                 );
               }
             } catch {}
@@ -451,7 +609,7 @@ export function useChat({
         if (err.name === "AbortError") {
           updateMessages((prev) =>
             prev.map((m) =>
-              m.id === assistantId
+              m.id === activeAssistantId
                 ? {
                     ...m,
                     isThinking: false,
@@ -465,7 +623,7 @@ export function useChat({
         } else {
           updateMessages((prev) =>
             prev.map((m) =>
-              m.id === assistantId
+              m.id === activeAssistantId
                 ? {
                     ...m,
                     isThinking: false,
@@ -479,11 +637,12 @@ export function useChat({
         }
       } finally {
         isGeneratingRef.current = false;
+        lastSentRef.current = null;
         setIsGenerating(false);
         abortControllerRef.current = null;
         updateMessages((prev) =>
           prev.map((m) =>
-            m.id === assistantId && m.isStreaming
+            m.id === activeAssistantId && m.isStreaming
               ? { ...m, isStreaming: false, isThinking: false, isSearching: false }
               : m
           )
@@ -506,9 +665,11 @@ export function useChat({
       thinkingDuration: 0,
       provider: selectedProvider,
       model: selectedModel,
+      thinkLevel: settings.think_level || (settings.enable_thinking ? "medium" : "fast"),
+      thinkBudget: settings.enable_thinking ? (settings.reasoning_budget ?? 1024) : 0,
       createdAt: new Date().toISOString(),
     }),
-    [selectedProvider, selectedModel, settings.web_search]
+    [selectedProvider, selectedModel, settings.web_search, settings.enable_thinking, settings.think_level, settings.reasoning_budget]
   );
 
   const sendMessage = useCallback(
@@ -538,6 +699,7 @@ export function useChat({
       await streamAssistantResponse(updatedHistory, assistantMsg.id, {
         attachedFileIds: readyFileIds,
         clientMsgId,
+        clientUserMsgId: userMsg.id,
       });
     },
     [attachments, messages, _createAssistantStub, updateMessages, streamAssistantResponse]
@@ -571,6 +733,7 @@ export function useChat({
       abortControllerRef.current = null;
     }
     isGeneratingRef.current = false;
+    lastSentRef.current = null;
     setIsGenerating(false);
     setMessages(msgs);
     setAttachments([]);
@@ -583,6 +746,7 @@ export function useChat({
       abortControllerRef.current = null;
     }
     isGeneratingRef.current = false;
+    lastSentRef.current = null;
     setIsGenerating(false);
     setMessages([]);
     setAttachments([]);

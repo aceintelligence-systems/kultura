@@ -75,6 +75,13 @@ def cosine_similarity(a: list[float], b: list[float]) -> float:
     return (dot / (na * nb)) if (na > 0.0 and nb > 0.0) else 0.0
 
 
+_RAG_STOPWORDS = {
+    "a", "an", "and", "are", "as", "at", "be", "by", "can", "do", "does", "for", "from",
+    "how", "i", "in", "is", "it", "me", "my", "of", "on", "or", "tell", "that", "the",
+    "this", "to", "what", "when", "where", "which", "who", "why", "with", "you", "your",
+}
+
+
 def _bm25_keyword_score(query_tokens: set[str], content: str) -> float:
     if not query_tokens or not content:
         return 0.0
@@ -225,7 +232,8 @@ class RagService:
 
         query_vecs, _ = await self.embed_texts([query])
         query_vec = query_vecs[0]
-        q_tokens = set(re.findall(r"[a-z0-9_]+", query.lower()))
+        raw_tokens = set(re.findall(r"[a-z0-9_]+", query.lower()))
+        q_tokens = {t for t in raw_tokens if len(t) >= 2 and t not in _RAG_STOPWORDS} or raw_tokens
 
         stmt = (
             select(KnowledgeChunkModel, KnowledgeDocumentModel.filename)
@@ -272,8 +280,13 @@ class RagService:
         for i, item in enumerate(candidates):
             rrf = (1.0 / (60 + d_rank[i])) + (1.0 / (60 + k_rank[i]))
             sim = round(max(item["dense"], (0.65 * item["dense"]) + (0.35 * item["kw"])), 4)
-            # Strict threshold: drop chunks below min_score unless they have a strong keyword match
-            if sim < min_score and item["kw"] < 0.25:
+            # Calibrated relevance gate: bge-small-en-v1.5 has an isotropic baseline around 0.48-0.58
+            # on unrelated English sentences with 0 keyword overlap. Require stronger semantic or hybrid signal
+            # when strict general-KB filtering (min_score >= 0.40) is requested without explicit filename filters.
+            if min_score >= 0.40 and not effective_filename_filter and item.get("embedding_model") == "BAAI/bge-small-en-v1.5":
+                if sim < 0.63 and not (sim >= 0.55 and item["kw"] >= 0.15):
+                    continue
+            elif sim < min_score and (min_score >= 0.40 or item["kw"] < 0.25):
                 continue
             item["similarity_score"] = sim
             item["score"] = sim

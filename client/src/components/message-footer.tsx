@@ -1,7 +1,7 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { Zap, Info, X, Volume2, Copy, Check } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { Zap, Info, X, Volume2, Square, Copy, Check } from "lucide-react";
 import type { Message } from "@/types/chat";
 import { synthesizeSpeechApi } from "@/lib/api";
 
@@ -10,8 +10,24 @@ export { SourcesStrip, SearchingWebIndicator, GeneratingIndicator } from "./mess
 export function StatsBar({ message }: { message: Message }) {
   const [copied, setCopied] = useState(false);
   const [speaking, setSpeaking] = useState(false);
+  const [ttsError, setTtsError] = useState<string | null>(null);
   const [liveElapsed, setLiveElapsed] = useState("0.0s");
   const [showEnergyInfo, setShowEnergyInfo] = useState(false);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const audioUrlRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (audioRef.current) {
+        audioRef.current.pause();
+        audioRef.current = null;
+      }
+      if (audioUrlRef.current) {
+        URL.revokeObjectURL(audioUrlRef.current);
+        audioUrlRef.current = null;
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (message.isStreaming && message.createdAt) {
@@ -27,6 +43,7 @@ export function StatsBar({ message }: { message: Message }) {
   if (!message.content) return null;
 
   function copy() {
+    if (!navigator.clipboard?.writeText) return;
     navigator.clipboard
       .writeText(message.content)
       .then(() => {
@@ -36,23 +53,46 @@ export function StatsBar({ message }: { message: Message }) {
       .catch(() => {});
   }
 
+  function stopSpeaking() {
+    if (audioRef.current) {
+      audioRef.current.pause();
+      audioRef.current = null;
+    }
+    if (audioUrlRef.current) {
+      URL.revokeObjectURL(audioUrlRef.current);
+      audioUrlRef.current = null;
+    }
+    setSpeaking(false);
+  }
+
   async function speak() {
-    if (speaking || !message.content) return;
+    if (speaking) {
+      stopSpeaking();
+      return;
+    }
+    if (!message.content) return;
     setSpeaking(true);
+    setTtsError(null);
     try {
       const blob = await synthesizeSpeechApi(message.content.slice(0, 4000), "af_heart");
       const url = URL.createObjectURL(blob);
       const audio = new Audio(url);
-      audio.onended = () => {
-        URL.revokeObjectURL(url);
-        setSpeaking(false);
+      audioRef.current = audio;
+      audioUrlRef.current = url;
+      audio.onended = () => stopSpeaking();
+      audio.onerror = () => {
+        stopSpeaking();
+        setTtsError("Audio playback failed.");
+        setTimeout(() => setTtsError(null), 4000);
       };
       await audio.play();
       return;
-    } catch {
-      // TTS sidecar unavailable
+    } catch (err: unknown) {
+      stopSpeaking();
+      const msg = err instanceof Error ? err.message : "Kokoro TTS sidecar unavailable";
+      setTtsError(msg);
+      setTimeout(() => setTtsError(null), 4000);
     }
-    setSpeaking(false);
   }
 
   const energyJoules = message.energyJ ?? 0;
@@ -147,15 +187,21 @@ export function StatsBar({ message }: { message: Message }) {
         </div>
 
         <div className="flex items-center gap-1">
+          {ttsError && (
+            <span className="text-[10px] text-red-500 mr-1 max-w-[180px] truncate" title={ttsError}>
+              {ttsError}
+            </span>
+          )}
           {!message.isStreaming && (
             <button
               onClick={speak}
-              title={speaking ? "Speaking..." : "Read aloud (Kokoro TTS)"}
+              title={speaking ? "Stop reading aloud" : "Read aloud (Kokoro TTS)"}
+              aria-label={speaking ? "Stop reading aloud" : "Read aloud"}
               className={`p-1 rounded transition-colors cursor-pointer ${
                 speaking ? "text-[var(--accent-warm)]" : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
               }`}
             >
-              <Volume2 className="w-3.5 h-3.5" />
+              {speaking ? <Square className="w-3 h-3 fill-current" /> : <Volume2 className="w-3.5 h-3.5" />}
             </button>
           )}
           <button

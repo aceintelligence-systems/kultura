@@ -135,6 +135,7 @@ export function WorkspaceShell(props: WorkspaceShellProps) {
             setIsModelReady={setIsModelReady}
             onOpenHub={onOpenHub}
             refreshKey={modelRefreshKey}
+            isGenerating={isGenerating}
             enabled={isChatRoute}
           />
         )}

@@ -4,8 +4,10 @@ import { useRef, useState, useEffect } from "react";
 import { AlertCircle, Loader2, Play, X } from "lucide-react";
 import type { FileAttachment, ChatInferenceSettings, Message } from "@/types/chat";
 import type { ModelInfo } from "@/types/provider";
+import { useAuthorization } from "@/context/authorization-context";
 import { useInferenceSelection } from "@/context/inference-context";
 import { useVoiceRecorder } from "@/hooks/use-voice-recorder";
+import { PROVIDERS } from "./provider-icons";
 import { ComposerAttachments } from "./composer-attachments";
 import { ComposerControls } from "./composer-controls";
 
@@ -58,16 +60,48 @@ export function PromptComposer({
   const [readinessBanner, setReadinessBanner] = useState<string | null>(null);
   const [queuedPrompt, setQueuedPrompt] = useState<string | null>(null);
   const [bootingAndLoading, setBootingAndLoading] = useState(false);
+  const [dismissedWarnings, setDismissedWarnings] = useState<Record<string, boolean>>({});
   const textRef = useRef<HTMLTextAreaElement>(null);
 
+  const { can } = useAuthorization();
   const { isProviderOnline, isVramModelLoaded, triggerEnsureReady } = useInferenceSelection();
 
+  const warningKey = `${selectedProvider || "default"}:${selectedModel || "none"}`;
   const activeModelInfo = providerModels?.find(
     (m) => m.name === selectedModel || m.id === selectedModel
   );
-  const supportsVision = activeModelInfo?.supports_vision !== false;
-  const isBaseModel = activeModelInfo?.is_base_model === true;
-  const hasNoChatTemplate = activeModelInfo?.has_chat_template === false;
+  const modelCaps = activeModelInfo?.capabilities;
+  const supportsVision = modelCaps
+    ? modelCaps.supports_vision
+    : activeModelInfo?.supports_vision !== false;
+  const isBaseModel =
+    (modelCaps?.tier === "base_completion" ||
+      modelCaps?.supports_chat === false ||
+      activeModelInfo?.is_base_model === true) &&
+    !dismissedWarnings[`base:${warningKey}`];
+  const hasNoChatTemplate =
+    activeModelInfo?.has_chat_template === false && !dismissedWarnings[`tmpl:${warningKey}`];
+
+  const prevModelCapsKeyRef = useRef<string>("");
+  useEffect(() => {
+    if (!selectedModel || !modelCaps) return;
+    const key = `${selectedProvider || ""}:${selectedModel}`;
+    if (prevModelCapsKeyRef.current === key) return;
+    prevModelCapsKeyRef.current = key;
+    if (onUpdateSettings) {
+      const defLevel = modelCaps.default_think_level || "fast";
+      const defBudget = modelCaps.think_budgets?.[defLevel] ?? 0;
+      onUpdateSettings({
+        enable_thinking: modelCaps.supports_thinking && defLevel !== "fast",
+        think_level: modelCaps.supports_thinking ? defLevel : "fast",
+        reasoning_budget: modelCaps.supports_thinking ? defBudget : 0,
+      });
+    }
+  }, [selectedProvider, selectedModel, modelCaps, onUpdateSettings]);
+  const providerMeta = PROVIDERS.find((p) => p.id === selectedProvider);
+  const canStartOfflineProvider =
+    providerMeta?.type === "external" ? can("models:load") : can("providers:manage");
+  const canAutoReady = isProviderOnline ? can("models:load") : canStartOfflineProvider;
 
   useEffect(() => {
     if (isProviderOnline && isVramModelLoaded && selectedModel) {
@@ -80,7 +114,7 @@ export function PromptComposer({
     setTimeout(() => setAttachmentWarning((prev) => (prev === msg ? null : prev)), 4000);
   }
 
-  const { recording, transcribing, toggleVoiceRecording } = useVoiceRecorder((transcribed) => {
+  const { recording, transcribing, voiceError, toggleVoiceRecording } = useVoiceRecorder((transcribed) => {
     setText((prev) => (prev ? `${prev} ${transcribed}` : transcribed));
   });
 
@@ -102,8 +136,12 @@ export function PromptComposer({
       setQueuedPrompt(trimmed);
       setReadinessBanner(
         !isProviderOnline
-          ? `${selectedProvider || "Provider"} is offline. Start provider and load a model to chat.`
-          : `No model is loaded in VRAM. Load ${selectedModel || "a model"} before sending.`
+          ? canStartOfflineProvider
+            ? `${selectedProvider || "Provider"} is offline. Start provider and load a model to chat.`
+            : `${selectedProvider || "Provider"} is offline. Ask an administrator to start this engine.`
+          : can("models:load")
+          ? `No model is loaded in VRAM. Load ${selectedModel || "a model"} before sending.`
+          : `No model is loaded in VRAM. Ask an administrator to load ${selectedModel || "a model"}.`
       );
       return;
     }
@@ -115,12 +153,13 @@ export function PromptComposer({
   }
 
   async function handleStartProviderAndLoad() {
+    if (!canAutoReady) return;
     setBootingAndLoading(true);
     const ok = await triggerEnsureReady();
     setBootingAndLoading(false);
     if (ok) {
       setReadinessBanner(null);
-      const pending = queuedPrompt || text.trim();
+      const pending = text.trim() || queuedPrompt;
       setQueuedPrompt(null);
       if (pending) {
         onSend(pending);
@@ -222,15 +261,17 @@ export function PromptComposer({
             <span className="truncate">{readinessBanner}</span>
           </div>
           <div className="flex items-center gap-1.5 shrink-0">
-            <button
-              type="button"
-              onClick={handleStartProviderAndLoad}
-              disabled={bootingAndLoading}
-              className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#1C1C1C] text-[#F9F8F6] text-[11px] font-medium hover:opacity-90 disabled:opacity-60 cursor-pointer"
-            >
-              {bootingAndLoading ? <Loader2 size={11} className="animate-spin" /> : <Play size={10} />}
-              <span>{bootingAndLoading ? "Starting..." : "Start Provider & Load Model"}</span>
-            </button>
+            {canAutoReady && (
+              <button
+                type="button"
+                onClick={handleStartProviderAndLoad}
+                disabled={bootingAndLoading}
+                className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#1C1C1C] text-[#F9F8F6] text-[11px] font-medium hover:opacity-90 disabled:opacity-60 cursor-pointer"
+              >
+                {bootingAndLoading ? <Loader2 size={11} className="animate-spin" /> : <Play size={10} />}
+                <span>{bootingAndLoading ? "Starting..." : "Start Provider & Load Model"}</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() => { setReadinessBanner(null); setQueuedPrompt(null); }}
@@ -250,14 +291,14 @@ export function PromptComposer({
         >
           <div className="flex items-center gap-2 min-w-0">
             <AlertCircle size={14} className="text-[#C85A32] shrink-0" />
-            <span className="truncate font-medium">Base model detected ({selectedModel})</span>
-            <span className="text-[#6B6B6B]">· no chat template — instruction following and RAG citations may be unreliable</span>
+            <span className="truncate font-medium">Base completion model ({selectedModel})</span>
+            <span className="text-[#6B6B6B]">· select an -instruct model for reliable chat, thinking, and RAG citations</span>
           </div>
           <button
             type="button"
-            onClick={() => {
-              // Dismiss by setting a flag in localStorage or just hide for session
-            }}
+            onClick={() =>
+              setDismissedWarnings((prev) => ({ ...prev, [`base:${warningKey}`]: true }))
+            }
             aria-label="Dismiss base model warning"
             className="p-1 text-[#6B6B6B] hover:text-[#C85A32] cursor-pointer"
           >
@@ -278,7 +319,9 @@ export function PromptComposer({
           </div>
           <button
             type="button"
-            onClick={() => {}}
+            onClick={() =>
+              setDismissedWarnings((prev) => ({ ...prev, [`tmpl:${warningKey}`]: true }))
+            }
             aria-label="Dismiss template warning"
             className="p-1 text-[#6B6B6B] hover:text-[#C85A32] cursor-pointer"
           >
@@ -331,7 +374,7 @@ export function PromptComposer({
         isCompacting={isCompacting}
         compactStatus={compactStatus}
         compactError={compactError}
-        attachmentWarning={attachmentWarning}
+        attachmentWarning={attachmentWarning || voiceError}
       />
     </div>
   );

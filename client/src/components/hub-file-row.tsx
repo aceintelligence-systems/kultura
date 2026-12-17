@@ -16,6 +16,7 @@ import type {
 import { PROVIDER_OPTIONS } from "./hub-constants";
 
 interface HubFileRowProps {
+  repoId: string;
   file: HubModelFile;
   provider: DownloadRequestPayload["provider"];
   onChangeProvider: (filename: string, prov: DownloadRequestPayload["provider"]) => void;
@@ -25,6 +26,7 @@ interface HubFileRowProps {
 }
 
 export function HubFileRow({
+  repoId,
   file: f,
   provider,
   onChangeProvider,
@@ -32,14 +34,20 @@ export function HubFileRow({
   canDownload,
   onDownload,
 }: HubFileRowProps) {
+  const matchesRepoAndFile = (d: DownloadStatusItem) =>
+    d.filename === f.filename && (!d.repo_id || d.repo_id === repoId);
+
   const activeDl = downloads.find(
     (d) =>
-      d.filename === f.filename &&
+      matchesRepoAndFile(d) &&
       (d.status === "downloading" || d.status === "pending")
   );
   const isCompleted = downloads.some(
-    (d) => d.filename === f.filename && d.status === "completed"
+    (d) => matchesRepoAndFile(d) && d.status === "completed"
   );
+  const failedDl = !activeDl && !isCompleted
+    ? downloads.find((d) => matchesRepoAndFile(d) && d.status === "failed")
+    : undefined;
 
   return (
     <tr className="hover:bg-[var(--bg-elevated)]/40 transition-colors">
@@ -107,13 +115,23 @@ export function HubFileRow({
             </div>
           </div>
         ) : canDownload ? (
-          <button
-            onClick={() => onDownload(f)}
-            className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[var(--accent-primary)] text-[var(--accent-primary-fg)] hover:opacity-90 text-xs font-medium transition-opacity cursor-pointer"
-          >
-            <Download className="w-3.5 h-3.5" />
-            <span>Download</span>
-          </button>
+          <div className="flex flex-col items-end gap-1">
+            {failedDl && (
+              <span
+                className="text-[10px] text-red-500 max-w-[140px] truncate"
+                title={failedDl.error || "Download failed"}
+              >
+                {failedDl.error || "Download failed"}
+              </span>
+            )}
+            <button
+              onClick={() => onDownload(f)}
+              className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[var(--accent-primary)] text-[var(--accent-primary-fg)] hover:opacity-90 text-xs font-medium transition-opacity cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>{failedDl ? "Retry" : "Download"}</span>
+            </button>
+          </div>
         ) : (
           <button
             disabled

@@ -90,11 +90,15 @@ export function useWorkspaceSessions(user: User | null) {
   }, [user, loadMessages, resetChat]);
 
   useEffect(() => {
+    if (!user) {
+      setActiveDownloadsCount(0);
+      return;
+    }
     const unsub = subscribeToDownloadsStream((items) => {
       setActiveDownloadsCount(items.filter((d) => d.status === "downloading" || d.status === "pending").length);
     });
     return () => unsub();
-  }, []);
+  }, [user]);
 
   const openSession = async (session: ChatSession) => {
     setActiveSessionId(session.id);
@@ -135,12 +139,19 @@ export function useWorkspaceSessions(user: User | null) {
         updatedAttachments !== undefined ? updatedAttachments : target.attachments;
       let branchMsgs: Message[];
       if (activeSessionId) {
-        branchMsgs = await editPromptBranchApi(
-          activeSessionId,
-          messageId,
-          newContent,
-          finalAttachments
-        );
+        try {
+          branchMsgs = await editPromptBranchApi(
+            activeSessionId,
+            messageId,
+            newContent,
+            finalAttachments
+          );
+        } catch {
+          branchMsgs = [
+            ...chat.messages.slice(0, idx),
+            { ...target, content: newContent, attachments: finalAttachments },
+          ];
+        }
       } else {
         branchMsgs = [
           ...chat.messages.slice(0, idx),

@@ -158,35 +158,38 @@ async def update_my_profile(
     db: AsyncSession = Depends(get_db),
 ):
     """Allows authenticated user to update their bio, profile picture, and designation."""
+    user_row = await db.get(UserModel, current_user.id)
+    if not user_row:
+        raise HTTPException(status_code=404, detail="User not found.")
     if req.bio is not None:
-        current_user.bio = req.bio.strip()
+        user_row.bio = req.bio.strip()
     if req.avatar_url is not None:
-        current_user.avatar_url = req.avatar_url.strip()
+        user_row.avatar_url = req.avatar_url.strip()
     if req.designation is not None:
-        current_user.designation = req.designation.strip()
+        user_row.designation = req.designation.strip()
 
     await db.commit()
-    await db.refresh(current_user)
+    await db.refresh(user_row)
 
-    session_count_stmt = select(func.count(SessionModel.id)).where(SessionModel.user_id == current_user.id)
+    session_count_stmt = select(func.count(SessionModel.id)).where(SessionModel.user_id == user_row.id)
     count_res = await db.execute(session_count_stmt)
     sessions_count = count_res.scalar() or 0
 
-    key_count_stmt = select(func.count(ApiKeyModel.id)).where(ApiKeyModel.user_id == current_user.id, ApiKeyModel.is_active == True)
+    key_count_stmt = select(func.count(ApiKeyModel.id)).where(ApiKeyModel.user_id == user_row.id, ApiKeyModel.is_active == True)
     key_res = await db.execute(key_count_stmt)
     api_keys_count = key_res.scalar() or 0
 
-    logger.info(f"User '{current_user.username}' updated profile.")
+    logger.info(f"User '{user_row.username}' updated profile.")
     return UserResponse(
-        id=current_user.id,
-        username=current_user.username,
-        email=current_user.email,
-        role=current_user.role,
-        is_active=current_user.is_active,
-        bio=current_user.bio,
-        avatar_url=current_user.avatar_url,
-        designation=current_user.designation,
-        created_at=current_user.created_at,
+        id=user_row.id,
+        username=user_row.username,
+        email=user_row.email,
+        role=user_row.role,
+        is_active=user_row.is_active,
+        bio=user_row.bio,
+        avatar_url=user_row.avatar_url,
+        designation=user_row.designation,
+        created_at=user_row.created_at,
         sessions_count=sessions_count,
         api_keys_count=api_keys_count,
     )
