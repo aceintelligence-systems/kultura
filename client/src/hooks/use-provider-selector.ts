@@ -195,6 +195,7 @@ export function useProviderSelector({
       setLoadingStep("loading_weights_to_vram");
       setLoadingMsg(`Checking VRAM headroom for ${targetModelName}...`);
       let ready = false;
+      let sawError = false;
       try {
         await loadModelStream(selectedProvider, targetModelName, (progress: LoadLifecycleProgress) => {
           setLoadingStep(progress.step);
@@ -209,18 +210,20 @@ export function useProviderSelector({
             setIsVramModelLoaded(true);
             setTimeout(() => { setLoadingStep(null); setLoadingMsg(null); }, 1500);
           } else if (progress.step === "error") {
-            setTimeout(() => { setLoadingStep(null); setLoadingMsg(null); }, 4500);
+            sawError = true;
+            setIsVramModelLoaded(false);
+            setTimeout(() => { setLoadingStep(null); setLoadingMsg(null); }, 5500);
           }
         });
-        if (!ready) setTimeout(() => { setLoadingStep(null); setLoadingMsg(null); }, 4500);
+        if (!ready && !sawError) setTimeout(() => { setLoadingStep(null); setLoadingMsg(null); }, 4500);
         await refreshAllState();
       } catch (err: unknown) {
         setLoadingStep("error");
         setLoadingMsg(err instanceof Error ? err.message : "Failed to load model");
-        setTimeout(() => { setLoadingStep(null); setLoadingMsg(null); }, 4500);
+        setTimeout(() => { setLoadingStep(null); setLoadingMsg(null); }, 5500);
         return false;
       }
-      return true;
+      return ready && !sawError;
     },
     [canLoadModels, selectedProvider, setIsModelReady, setIsVramModelLoaded, refreshAllState]
   );

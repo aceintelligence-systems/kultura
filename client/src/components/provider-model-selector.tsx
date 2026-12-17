@@ -113,6 +113,7 @@ export function ProviderModelSelector({
             isVramLoaded={state.isVramLoaded}
             isRamOffloaded={state.isRamOffloaded}
             canLoadModels={canLoadModels}
+            canAutoStartProvider={Boolean(currentProviderObj?.is_container && canManageProviders)}
             selectedModel={selectedModel}
             isProviderOffline={isProviderOffline}
             onLoadModel={state.handleLoadModel}

@@ -149,6 +149,7 @@ class OllamaProvider(BaseProvider):
         yield {"step": "loading_weights_to_vram", "message": f"Loading {model} weights into GPU VRAM..."}
 
         # Step 2: Trigger preload with 10m keep_alive
+        err_msg = None
         try:
             async with httpx.AsyncClient(timeout=120.0) as client:
                 resp = await client.post(
@@ -158,10 +159,16 @@ class OllamaProvider(BaseProvider):
                 if resp.status_code == 200:
                     yield {"step": "ready", "message": f"{model} is ready in VRAM"}
                     return
+                try:
+                    err_msg = resp.json().get("error") or resp.text
+                except Exception:
+                    err_msg = resp.text or f"HTTP {resp.status_code}"
+                logger.error(f"Ollama load failed ({resp.status_code}) for {model}: {err_msg}")
         except Exception as e:
+            err_msg = str(e)
             logger.error(f"Error loading model in Ollama: {e}")
 
-        yield {"step": "ready", "message": f"Preload complete for {model}"}
+        yield {"step": "error", "message": f"Failed to load {model} in Ollama: {err_msg or 'unknown error'}"}
 
     async def chat_completion_stream(self, payload: Dict[str, Any]) -> AsyncGenerator[str, None]:
         import json

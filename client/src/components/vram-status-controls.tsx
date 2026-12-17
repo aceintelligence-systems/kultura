@@ -11,6 +11,7 @@ interface ModelLoadStatusProps {
   isVramLoaded: boolean;
   isRamOffloaded?: boolean;
   canLoadModels: boolean;
+  canAutoStartProvider?: boolean;
   selectedModel: string;
   isProviderOffline: boolean;
   onLoadModel: () => void;
@@ -23,6 +24,7 @@ export function ModelLoadStatus({
   isVramLoaded,
   isRamOffloaded = false,
   canLoadModels,
+  canAutoStartProvider = false,
   selectedModel,
   isProviderOffline,
   onLoadModel,
@@ -75,15 +77,18 @@ export function ModelLoadStatus({
   }
 
   if (canLoadModels) {
+    const blockedOffline = isProviderOffline && !canAutoStartProvider;
     return (
       <button
         onClick={onLoadModel}
-        disabled={!selectedModel || isProviderOffline}
+        disabled={!selectedModel || blockedOffline}
         title={
-          isProviderOffline
+          blockedOffline
             ? "Provider is offline | turn ON the provider switch first"
             : !selectedModel
             ? "Select a model first"
+            : isProviderOffline
+            ? "Start provider container and load selected model into GPU VRAM"
             : "Load model into GPU VRAM (co-resides when VRAM permits, LRU evicts only if full)"
         }
         className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-medium bg-[var(--accent-primary)] text-[var(--accent-primary-fg)] hover:opacity-90 transition-opacity disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
