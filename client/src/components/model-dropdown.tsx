@@ -45,14 +45,14 @@ export function ModelDropdown({
         }`}
       >
         <span className="truncate font-mono text-[11px]">
-          {isProviderOffline ? "Provider offline" : selectedModel || "No models available"}
+          {selectedModel || (isProviderOffline ? "Provider offline" : "No models available")}
         </span>
         <IconChevronDown className={`w-3 h-3 text-[var(--text-muted)] shrink-0 transition-transform ${isOpen ? "rotate-180" : ""}`} />
       </button>
 
       {isOpen && (
         <div className="absolute left-0 top-full mt-1.5 w-72 max-h-64 overflow-y-auto rounded-xl bg-[var(--bg-surface)] border border-[var(--border-strong)] py-1.5 z-50 shadow-sm">
-          {isProviderOffline ? (
+          {isProviderOffline && models.length === 0 ? (
             <div className="px-3 py-2.5 text-xs text-[var(--text-muted)]">
               <p className="text-[var(--text-primary)] font-medium">
                 {currentProviderObj?.display_name || selectedLabel} is offline
@@ -68,7 +68,13 @@ export function ModelDropdown({
               )}
             </div>
           ) : models.length > 0 ? (
-            models.map((m) => {
+            <>
+              {isProviderOffline && (
+                <div className="px-3 py-1 text-[10px] font-mono text-[var(--text-muted)] border-b border-[var(--border-subtle)] mb-1">
+                  Offline — Load Model will auto-start
+                </div>
+              )}
+              {models.map((m) => {
               const mName = m.name || m.id;
               const isSelected = selectedModel === mName;
               const isResident = m.is_active || loadedModelsForProvider.includes(mName);
@@ -95,7 +101,8 @@ export function ModelDropdown({
                   </span>
                 </button>
               );
-            })
+            })}
+            </>
           ) : (
             <div className="px-3 py-2.5 text-xs text-[var(--text-muted)] flex flex-col gap-1.5">
               <span className="text-[var(--text-secondary)]">No local models detected</span>

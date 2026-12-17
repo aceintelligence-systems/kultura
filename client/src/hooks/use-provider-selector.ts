@@ -116,7 +116,9 @@ export function useProviderSelector({
         const stillExists = mList.some((m) => (m.name || m.id) === currentModel);
         if (!stillExists) {
           const activeM = mList.find((m) => m.is_active);
-          onSelectModel(activeM ? activeM.name || activeM.id : mList[0].name || mList[0].id);
+          const preferredChat = mList.find((m) => m.capabilities?.supports_chat !== false);
+          const fallback = activeM || preferredChat || mList[0];
+          onSelectModel(fallback.name || fallback.id);
         }
       }
     });

@@ -103,9 +103,14 @@ class JanProvider(BaseProvider):
         base_url = await self._resolve_url()
         try:
             async with httpx.AsyncClient(timeout=30.0) as client:
-                await client.post(f"{base_url}/v1/models/{model}/load")
-        except Exception:
-            pass
+                resp = await client.post(f"{base_url}/v1/models/{model}/load")
+                if resp.status_code >= 400:
+                    err_text = resp.text[:200] if resp.text else f"HTTP {resp.status_code}"
+                    yield {"step": "error", "message": f"Jan failed to load {model}: {err_text}"}
+                    return
+        except Exception as e:
+            yield {"step": "error", "message": f"Jan load error for {model}: {e}"}
+            return
 
         yield {"step": "ready", "message": f"Jan model {model} ready"}
 

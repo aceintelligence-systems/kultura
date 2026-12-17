@@ -148,22 +148,40 @@ class OllamaProvider(BaseProvider):
         base_url = await self._resolve_url()
         yield {"step": "loading_weights_to_vram", "message": f"Loading {model} weights into GPU VRAM..."}
 
-        # Step 2: Trigger preload with 10m keep_alive
+        # Step 2: Trigger preload with 10m keep_alive (use /api/embed for embedding-only models)
         err_msg = None
+        is_embed_name = any(tok in model.lower() for tok in ("embed", "bge-", "e5-"))
         try:
             async with httpx.AsyncClient(timeout=120.0) as client:
-                resp = await client.post(
-                    f"{base_url}/api/generate",
-                    json={"model": model, "keep_alive": "10m"},
+                if not is_embed_name:
+                    resp = await client.post(
+                        f"{base_url}/api/generate",
+                        json={"model": model, "keep_alive": "10m"},
+                    )
+                    if resp.status_code == 200:
+                        yield {"step": "ready", "message": f"{model} is ready in VRAM"}
+                        return
+                    try:
+                        err_msg = resp.json().get("error") or resp.text
+                    except Exception:
+                        err_msg = resp.text or f"HTTP {resp.status_code}"
+                    if "does not support generate" not in str(err_msg).lower():
+                        logger.error(f"Ollama load failed ({resp.status_code}) for {model}: {err_msg}")
+                        yield {"step": "error", "message": f"Failed to load {model} in Ollama: {err_msg or 'unknown error'}"}
+                        return
+
+                embed_resp = await client.post(
+                    f"{base_url}/api/embed",
+                    json={"model": model, "input": "warmup", "keep_alive": "10m"},
                 )
-                if resp.status_code == 200:
-                    yield {"step": "ready", "message": f"{model} is ready in VRAM"}
+                if embed_resp.status_code == 200:
+                    yield {"step": "ready", "message": f"{model} embedding weights ready in VRAM"}
                     return
                 try:
-                    err_msg = resp.json().get("error") or resp.text
+                    err_msg = embed_resp.json().get("error") or embed_resp.text
                 except Exception:
-                    err_msg = resp.text or f"HTTP {resp.status_code}"
-                logger.error(f"Ollama load failed ({resp.status_code}) for {model}: {err_msg}")
+                    err_msg = embed_resp.text or f"HTTP {embed_resp.status_code}"
+                logger.error(f"Ollama embed load failed ({embed_resp.status_code}) for {model}: {err_msg}")
         except Exception as e:
             err_msg = str(e)
             logger.error(f"Error loading model in Ollama: {e}")
