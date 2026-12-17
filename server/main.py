@@ -1,11 +1,13 @@
 import logging
 from contextlib import asynccontextmanager
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 import uvicorn
 
 from config import settings
 from database import init_db
+from models import UserModel
+from services.auth import get_current_user
 from routers import (
     providers_router,
     sessions_router,
@@ -25,6 +27,7 @@ from routers import (
     vram_router,
     sidecars_router,
     integrations_router,
+    openai_compat_router,
 )
 from services.orchestrator import orchestrator
 from services.joule_meter import joule_meter
@@ -89,6 +92,7 @@ app.include_router(files_router)
 app.include_router(mcp_router)
 app.include_router(sidecars_router)
 app.include_router(integrations_router)
+app.include_router(openai_compat_router)
 
 
 
@@ -129,6 +133,29 @@ async def root():
         "docs": "/docs",
         "supported_providers": ["ollama", "llamacpp", "koboldcpp", "lmstudio", "jan"],
     }
+
+
+@app.get("/api/models", tags=["providers"])
+async def list_models_with_capabilities(
+    provider: str | None = None,
+    current_user: UserModel = Depends(get_current_user),
+):
+    """Returns available models with resolved ModelCapabilities across one or all providers."""
+    from core.model_capabilities import enrich_model_info
+    from services.providers import get_all_providers, get_provider
+
+    if provider:
+        p = get_provider(provider)
+        return [enrich_model_info(m) for m in await p.list_models()]
+
+    all_models = []
+    for p in get_all_providers().values():
+        try:
+            for m in await p.list_models():
+                all_models.append(enrich_model_info(m))
+        except Exception:
+            continue
+    return all_models
 
 
 @app.get("/api/health")

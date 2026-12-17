@@ -37,7 +37,7 @@ class LlamaCppProvider(BaseProvider):
         candidates = ["http://kultura-llamacpp:8080", "http://llamacpp:8080", settings.LLAMACPP_BASE_URL, settings.LOCAL_LLAMACPP_URL]
         for url in candidates:
             try:
-                async with httpx.AsyncClient(timeout=1.0) as client:
+                async with httpx.AsyncClient(timeout=2.5) as client:
                     resp = await client.get(f"{url}/health")
                     if resp.status_code == 200 and resp.json().get("status") in ["ok", "loading model"]:
                         return True
@@ -74,6 +74,7 @@ class LlamaCppProvider(BaseProvider):
                         break
 
                 gguf_meta = read_gguf_context_meta(f)
+                has_tmpl = gguf_meta.get("has_chat_template")
                 models.append(
                     ModelInfo(
                         id=f.name,
@@ -87,6 +88,7 @@ class LlamaCppProvider(BaseProvider):
                         context_length=gguf_meta.get("context_length"),
                         architecture=gguf_meta.get("architecture"),
                         parameter_size=gguf_meta.get("parameter_size"),
+                        has_chat_template=True if has_tmpl is None else bool(has_tmpl),
                     )
                 )
 
@@ -94,7 +96,7 @@ class LlamaCppProvider(BaseProvider):
         if status.get("running"):
             try:
                 base_url = await self._resolve_url()
-                async with httpx.AsyncClient(timeout=1.5) as client:
+                async with httpx.AsyncClient(timeout=2.5) as client:
                     resp = await client.get(f"{base_url}/props")
                     if resp.status_code == 200:
                         props = resp.json()

@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useMemo, useState, useCallback } from "react";
-import { ArrowDown } from "lucide-react";
+import { ArrowDown, Wrench } from "lucide-react";
 import type { Message } from "@/types/chat";
 import { ThinkingBlock } from "./thinking-block";
 import { ModelBrandIcon } from "./model-brand-icon";
@@ -14,17 +14,48 @@ import {
   StatsBar,
 } from "./message-footer";
 
+function formatSourceResolutionBadge(message: Message): string | null {
+  if (!message.kbChecked && !message.webChecked && !message.sourceMode) return null;
+  const kb = message.kbMatches ?? 0;
+  const web = message.webMatches ?? 0;
+  if (message.sourceMode === "kb+web" || (kb > 0 && web > 0)) {
+    return `KB: ${kb} ${kb === 1 ? "match" : "matches"} · Web: ${web} ${web === 1 ? "result" : "results"}`;
+  }
+  if (message.sourceMode === "kb" || kb > 0) {
+    return `KB: ${kb} ${kb === 1 ? "match" : "matches"}`;
+  }
+  if (message.sourceMode === "web" || web > 0) {
+    return message.kbChecked ? `KB: 0 matches → Web: ${web} ${web === 1 ? "result" : "results"}` : `Web: ${web} ${web === 1 ? "result" : "results"}`;
+  }
+  if (message.kbChecked) {
+    return "KB: 0 matches → General Knowledge";
+  }
+  return null;
+}
+
 function AssistantMessage({ message }: { message: Message }) {
+  const sourceBadge = formatSourceResolutionBadge(message);
+  const hasThinkingBlock = Boolean(
+    message.isThinking || message.thinkingContent || (message.thinkingSteps?.length ?? 0) > 0
+  );
+
   return (
     <div className="flex flex-col px-1">
-      <div className="flex items-center gap-2 mb-2 font-mono text-[11px] text-[var(--text-muted)]">
-        <div className="w-4 h-4 flex items-center justify-center">
-          <ModelBrandIcon modelId={message.model || ""} size={14} />
+      <div className="flex items-center justify-between gap-2 mb-2 font-mono text-[11px] text-[var(--text-muted)]">
+        <div className="flex items-center gap-2">
+          <div className="w-4 h-4 flex items-center justify-center">
+            <ModelBrandIcon modelId={message.model || ""} size={14} />
+          </div>
+          <span>
+            {message.provider ? `${message.provider} · ` : ""}
+            <strong className="text-[var(--text-secondary)] font-medium">{message.model || "Local Model"}</strong>
+          </span>
         </div>
-        <span>
-          {message.provider ? `${message.provider} · ` : ""}
-          <strong className="text-[var(--text-secondary)] font-medium">{message.model || "Local Model"}</strong>
-        </span>
+        {sourceBadge && !hasThinkingBlock && (
+          <span className="px-2 py-0.5 rounded-full text-[10px] font-mono bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--text-secondary)]">
+            {sourceBadge}
+          </span>
+        )}
       </div>
 
       {message.isSearching && <SearchingWebIndicator />}
@@ -37,17 +68,49 @@ function AssistantMessage({ message }: { message: Message }) {
 
       {message.sources && message.sources.length > 0 && <SourcesStrip sources={message.sources} />}
 
-      {message.isStreaming && !message.content && !message.thinkingContent && !message.isSearching && (
+      {message.isStreaming && !message.content && !message.thinkingContent && !message.isSearching && !(message.toolCalls?.length) && (
         <GeneratingIndicator createdAt={message.createdAt} />
       )}
 
-      {(message.isThinking || message.thinkingContent || (message.thinkingSteps?.length ?? 0) > 0) && (
+      {hasThinkingBlock && (
         <ThinkingBlock
           steps={message.thinkingSteps || []}
           thinkingText={message.thinkingContent}
           isThinking={!!message.isThinking}
           durationMs={message.thinkingDuration || 0}
+          thinkLevel={message.thinkLevel}
+          thinkTokens={message.thinkingTokens}
+          thinkBudget={message.thinkBudget}
+          thinkCapped={message.thinkCapped}
+          sourceBadge={sourceBadge}
         />
+      )}
+
+      {message.toolCalls && message.toolCalls.length > 0 && (
+        <div className="flex flex-wrap gap-1.5 mb-2.5">
+          {message.toolCalls.map((tc) => {
+            const preview = tc.error
+              ? tc.error
+              : tc.result !== undefined
+                ? (typeof tc.result === "string" ? tc.result : JSON.stringify(tc.result)).slice(0, 72)
+                : "running…";
+            return (
+              <div
+                key={tc.id}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-mono ${
+                  tc.error
+                    ? "bg-red-950/30 border-red-500/40 text-red-300"
+                    : "bg-[var(--bg-elevated)] border-[var(--border-subtle)] text-[var(--text-secondary)]"
+                }`}
+                title={tc.error || (tc.result !== undefined ? JSON.stringify(tc.result) : tc.name)}
+              >
+                <Wrench size={11} className="text-[var(--accent-warm)] shrink-0" />
+                <span className="font-semibold text-[var(--text-primary)]">{tc.name}</span>
+                <span className="text-[var(--text-muted)] truncate max-w-[220px]">→ {preview}</span>
+              </div>
+            );
+          })}
+        </div>
       )}
 
       {message.content && <MarkdownBody content={message.content} sources={message.sources} />}

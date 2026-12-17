@@ -35,31 +35,48 @@ def normalize_roles(messages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
 
     for msg in messages:
         role = msg.get("role", "user")
-        content = msg.get("content", "")
+        raw_content = msg.get("content", "")
+        if isinstance(raw_content, list):
+            # Extract text representation while preserving multimodal list if needed later
+            content = "\n".join(
+                str(p.get("text") or "") for p in raw_content if isinstance(p, dict) and p.get("type") == "text"
+            )
+        else:
+            content = str(raw_content or "")
 
-        if role == "system":
+        if role in ("system", "developer"):
             if content.strip():
                 system_parts.append(content.strip())
+        elif role == "tool":
+            dialogue.append({
+                "role": "tool",
+                "tool_call_id": msg.get("tool_call_id"),
+                "name": msg.get("name"),
+                "content": content,
+            })
         else:
+            has_tool_calls = bool(msg.get("tool_calls"))
             clean_content = strip_thinking_tags(content) if role == "assistant" else content
-            if not clean_content.strip() and role == "assistant":
+            if not clean_content.strip() and role == "assistant" and not has_tool_calls:
                 continue
 
-            if dialogue and dialogue[-1]["role"] == role:
+            if dialogue and dialogue[-1]["role"] == role and not has_tool_calls and not dialogue[-1].get("tool_calls"):
                 # Merge consecutive same-role messages
                 dialogue[-1]["content"] = f"{dialogue[-1]['content']}\n\n{clean_content}".strip()
-                # Merge attachments if present
                 if msg.get("attachments"):
                     existing_atts = dialogue[-1].get("attachments", []) or []
                     dialogue[-1]["attachments"] = existing_atts + msg.get("attachments", [])
             else:
-                dialogue.append(
-                    {
-                        "role": role,
-                        "content": clean_content.strip(),
-                        "attachments": msg.get("attachments"),
-                    }
-                )
+                entry: Dict[str, Any] = {
+                    "role": role,
+                    "content": clean_content.strip(),
+                    "attachments": msg.get("attachments"),
+                }
+                if has_tool_calls:
+                    entry["tool_calls"] = msg["tool_calls"]
+                if isinstance(raw_content, list):
+                    entry["raw_content_parts"] = raw_content
+                dialogue.append(entry)
 
     # Ensure dialogue starts with 'user'
     while dialogue and dialogue[0]["role"] != "user":
@@ -178,10 +195,12 @@ def prepare_cross_model_context(
     num_ctx: int = 4096,
     target_supports_vision: bool = True,
     has_rag_sources: bool = False,
+    thinking_directive: Optional[str] = None,
+    response_format: Optional[Dict[str, Any]] = None,
 ) -> List[Dict[str, Any]]:
     """
     Full pipeline for seamless cross-model context handoff:
-    1. Injects custom system prompt, cognitive reasoning protocol, web & RAG grounding rules
+    1. Injects custom system prompt, cognitive reasoning protocol, resolved source policy, web & RAG grounding rules
     2. Converts image payloads cleanly when switching to a text-only model
     3. Strips chain-of-thought from prior assistant turns & normalizes strict role alternation
     4. Applies rolling compaction summary when history exceeds target num_ctx budget
@@ -197,6 +216,9 @@ def prepare_cross_model_context(
     if enable_thinking:
         system_parts.append(COGNITIVE_REASONING_PROTOCOL)
 
+    if thinking_directive and thinking_directive.strip():
+        system_parts.append(thinking_directive.strip())
+
     if has_rag_sources:
         from services.rag_grounding import RAG_GROUNDING_SYSTEM_RULES
         system_parts.append(RAG_GROUNDING_SYSTEM_RULES)
@@ -204,6 +226,19 @@ def prepare_cross_model_context(
     if grounding_block and grounding_block.strip():
         from services.web_search import GROUNDING_SYSTEM_RULES
         system_parts.append(GROUNDING_SYSTEM_RULES)
+
+    if response_format and isinstance(response_format, dict):
+        rf_type = response_format.get("type")
+        if rf_type == "json_object":
+            system_parts.append("Output Format Constraint: Respond ONLY with a valid JSON object (no markdown fences or prose).")
+        elif rf_type == "json_schema":
+            import json as _json
+            js_obj = response_format.get("json_schema") or {}
+            schema_def = js_obj.get("schema")
+            schema_txt = _json.dumps(schema_def) if schema_def else "{}"
+            system_parts.append(
+                f"Output Format Constraint: Respond ONLY with valid JSON conforming strictly to this JSON Schema (no markdown fences or extra prose):\n{schema_txt[:2000]}"
+            )
 
     effective_system = "\n\n".join(system_parts).strip()
     if effective_system:

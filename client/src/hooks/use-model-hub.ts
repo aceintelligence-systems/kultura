@@ -36,6 +36,7 @@ export function useModelHub(
   const [loadingFiles, setLoadingFiles] = useState(false);
 
   const [downloads, setDownloads] = useState<DownloadStatusItem[]>([]);
+  const [downloadError, setDownloadError] = useState<string | null>(null);
   const [targetProviders, setTargetProviders] = useState<Record<string, DownloadRequestPayload["provider"]>>({});
   const completedIdsRef = useRef<Set<string>>(new Set());
   const isFirstDownloadsPayloadRef = useRef(true);
@@ -142,11 +143,12 @@ export function useModelHub(
 
   async function handleDownload(file: HubModelFile) {
     if (!selectedRepoId || !canDownload) return;
+    setDownloadError(null);
     const provider = targetProviders[file.filename] || defaultProvider;
     try {
       await startModelDownload({ repo_id: selectedRepoId, filename: file.filename, quant: file.quant, provider });
     } catch (err: unknown) {
-      alert(`Download failed: ${err instanceof Error ? err.message : "Unknown error"}`);
+      setDownloadError(`Download failed: ${err instanceof Error ? err.message : "Unknown error"}`);
     }
   }
 
@@ -178,7 +180,10 @@ export function useModelHub(
     modelDetails,
     loadingFiles,
     downloads,
+    downloadError,
+    clearDownloadError: () => setDownloadError(null),
     activeDownloads: downloads.filter((d) => d.status === "downloading" || d.status === "pending"),
+    failedDownloads: downloads.filter((d) => d.status === "failed"),
     targetProviders,
     setTargetProviders,
     defaultProvider,

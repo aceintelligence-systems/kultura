@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from config import settings
 from constants import API_KEY_PREFIX
-from database import get_db
+from database import async_session_factory
 from models import UserModel, ApiKeyModel
 
 logger = logging.getLogger("kultura.services.auth")
@@ -107,10 +107,10 @@ async def extract_token_from_request(
 async def get_current_user(
     request: Request,
     token: Optional[str] = Depends(extract_token_from_request),
-    db: AsyncSession = Depends(get_db),
 ) -> UserModel:
     """
     Strict authentication dependency.
+    Uses a short-lived DB session so streaming/SSE routes never hold DB connections open.
     Raises 401 Unauthorized if token is missing, invalid, or user inactive.
     """
     from_cookie = getattr(request.state, "from_cookie", False)
@@ -124,29 +124,32 @@ async def get_current_user(
     # 1. User API Key authentication (for Coding Agents: Cursor, Claude Code, Cline, Continue, Aider)
     if token.startswith(API_KEY_PREFIX):
         hashed = hash_api_key(token)
-        stmt = select(ApiKeyModel).where(ApiKeyModel.hashed_key == hashed, ApiKeyModel.is_active == True)
-        res = await db.execute(stmt)
-        api_key_record = res.scalar_one_or_none()
-        if not api_key_record:
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Invalid or revoked API key.",
-                headers={"WWW-Authenticate": "Bearer"},
-            )
+        async with async_session_factory() as db:
+            stmt = select(ApiKeyModel).where(ApiKeyModel.hashed_key == hashed, ApiKeyModel.is_active == True)
+            res = await db.execute(stmt)
+            api_key_record = res.scalar_one_or_none()
+            if not api_key_record:
+                raise HTTPException(
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    detail="Invalid or revoked API key.",
+                    headers={"WWW-Authenticate": "Bearer"},
+                )
 
-        api_key_record.last_used_at = datetime.utcnow()
-        await db.commit()
+            api_key_record.last_used_at = datetime.utcnow()
+            await db.commit()
 
-        user_stmt = select(UserModel).where(UserModel.id == api_key_record.user_id)
-        user_res = await db.execute(user_stmt)
-        user = user_res.scalar_one_or_none()
-        if not user or not user.is_active:
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="User account associated with this API key is inactive or deleted.",
-                headers={"WWW-Authenticate": "Bearer"},
-            )
-        setattr(user, "_api_key_id", api_key_record.id)
+            user_stmt = select(UserModel).where(UserModel.id == api_key_record.user_id)
+            user_res = await db.execute(user_stmt)
+            user = user_res.scalar_one_or_none()
+            if not user or not user.is_active:
+                raise HTTPException(
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    detail="User account associated with this API key is inactive or deleted.",
+                    headers={"WWW-Authenticate": "Bearer"},
+                )
+            api_key_id = api_key_record.id
+            db.expunge(user)
+        setattr(user, "_api_key_id", api_key_id)
         return user
 
     # 2. JWT Access Token authentication (UI Sessions)
@@ -166,16 +169,18 @@ async def get_current_user(
             headers={"WWW-Authenticate": "Bearer"},
         )
 
-    stmt = select(UserModel).where(UserModel.id == user_id)
-    res = await db.execute(stmt)
-    user = res.scalar_one_or_none()
+    async with async_session_factory() as db:
+        stmt = select(UserModel).where(UserModel.id == user_id)
+        res = await db.execute(stmt)
+        user = res.scalar_one_or_none()
 
-    if not user or not user.is_active:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="User account does not exist or has been disabled.",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
+        if not user or not user.is_active:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="User account does not exist or has been disabled.",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+        db.expunge(user)
 
     # CSRF Protection: If request authenticated via HttpOnly cookie on a mutating method, verify X-CSRF-Token
     if from_cookie and request.method in ("POST", "PUT", "PATCH", "DELETE"):

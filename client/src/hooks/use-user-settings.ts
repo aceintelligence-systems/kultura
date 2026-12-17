@@ -111,14 +111,19 @@ export function useUserSettings(currentUser: User | null, onUserUpdated?: (updat
   };
 
   const handleCopy = (text: string, isSnippet = false) => {
-    navigator.clipboard.writeText(text);
-    if (isSnippet) {
-      setCopiedSnippet(true);
-      setTimeout(() => setCopiedSnippet(false), 2000);
-    } else {
-      setCopiedKey(true);
-      setTimeout(() => setCopiedKey(false), 2000);
-    }
+    if (!navigator.clipboard?.writeText) return;
+    navigator.clipboard
+      .writeText(text)
+      .then(() => {
+        if (isSnippet) {
+          setCopiedSnippet(true);
+          setTimeout(() => setCopiedSnippet(false), 2000);
+        } else {
+          setCopiedKey(true);
+          setTimeout(() => setCopiedKey(false), 2000);
+        }
+      })
+      .catch(() => {});
   };
 
   return {

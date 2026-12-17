@@ -44,6 +44,15 @@ export interface MessageMetrics {
   total_duration_ms?: number;
 }
 
+export interface ToolCallRecord {
+  id: string;
+  name: string;
+  arguments?: Record<string, unknown>;
+  result?: unknown;
+  error?: string | null;
+  status?: "running" | "done" | "error";
+}
+
 export interface Message {
   id: string;
   role: Role;
@@ -51,6 +60,7 @@ export interface Message {
   thinkingContent?: string;
   reasoning?: string;
   sources?: WebSource[];
+  toolCalls?: ToolCallRecord[];
   attachments?: FileAttachment[];
   thinkingSteps?: ThinkingStep[];
   thinkingDuration?: number;
@@ -64,6 +74,14 @@ export interface Message {
   tokPerSec?: number;
   ttftMs?: number;
   thinkingTokens?: number;
+  thinkLevel?: string;
+  thinkBudget?: number;
+  thinkCapped?: boolean;
+  kbMatches?: number;
+  webMatches?: number;
+  kbChecked?: boolean;
+  webChecked?: boolean;
+  sourceMode?: "kb" | "web" | "kb+web" | "general";
   outputTokens?: number;
   energyJ?: number;
   idleShareJ?: number;
@@ -90,6 +108,7 @@ export interface ChatSession {
 export interface ChatInferenceSettings {
   system_prompt?: string | null;
   enable_thinking: boolean;
+  think_level?: "fast" | "low" | "medium" | "high" | null;
   reasoning_budget?: number | null;
   temperature: number;
   repeat_penalty: number;
@@ -97,6 +116,7 @@ export interface ChatInferenceSettings {
   num_ctx?: number | null;
   web_search?: boolean;
   use_knowledge_base?: boolean;
+  use_mcp_tools?: boolean;
 }
 
 export interface CompactSessionResult {

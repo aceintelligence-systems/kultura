@@ -91,6 +91,9 @@ export function ModelHubView({
 
       <HubDownloadsBanner
         activeDownloads={hub.activeDownloads}
+        failedDownloads={hub.failedDownloads}
+        downloadError={hub.downloadError}
+        onClearDownloadError={hub.clearDownloadError}
         canDownload={canDownload}
         onCancelDownload={hub.handleCancelDownload}
       />

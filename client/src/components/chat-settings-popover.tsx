@@ -47,7 +47,8 @@ export function ChatSettingsPopover({ settings, onUpdateSettings }: ChatSettings
       repeat_penalty: 1.1,
       max_tokens: 2048,
       enable_thinking: false,
-      reasoning_budget: null,
+      think_level: "fast",
+      reasoning_budget: 0,
       num_ctx: null,
     });
   }

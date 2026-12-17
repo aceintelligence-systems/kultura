@@ -2,7 +2,13 @@
 
 import { useEffect, useState, useRef, useCallback } from "react";
 import type { ProviderStatus, ModelInfo, VramStatus, LoadLifecycleProgress } from "@/types/provider";
-import { fetchProviders, fetchProviderModels, fetchVramStatus, loadModelStream, unloadAllVram } from "@/lib/api";
+import {
+  fetchProviders,
+  fetchProvidersHealth,
+  fetchProviderModels,
+  loadModelStream,
+  unloadAllVram,
+} from "@/lib/api";
 import { useInferenceSelection } from "@/context/inference-context";
 import { useProviderHealth } from "./use-provider-health";
 import { useProviderLifecycle } from "./use-provider-lifecycle";
@@ -17,6 +23,7 @@ export function useProviderSelector({
   canLoadModels,
   canManageProviders = false,
   onModelsChange,
+  isGenerating = false,
   enabled = true,
 }: {
   selectedProvider: string;
@@ -28,6 +35,7 @@ export function useProviderSelector({
   canLoadModels: boolean;
   canManageProviders?: boolean;
   onModelsChange?: (models: ModelInfo[]) => void;
+  isGenerating?: boolean;
   enabled?: boolean;
 }) {
   const [providers, setProviders] = useState<ProviderStatus[]>([]);
@@ -47,6 +55,8 @@ export function useProviderSelector({
   const providerRef = useRef<HTMLDivElement>(null);
   const modelRef = useRef<HTMLDivElement>(null);
   const initialSyncedRef = useRef(false);
+  const selectedModelRef = useRef(selectedModel);
+  selectedModelRef.current = selectedModel;
 
   useEffect(() => {
     let timer: ReturnType<typeof setInterval> | null = null;
@@ -69,15 +79,17 @@ export function useProviderSelector({
     return () => document.removeEventListener("mousedown", handleClickOutside);
   }, []);
 
-  // Poll /api/providers & /api/vram ONLY while Chat route is active (Task 2)
+  // Poll /api/providers/health atomically while Chat route is active so Health, VRAM & Active badges stay synced
   useEffect(() => {
     if (!enabled) return;
     let active = true;
     async function loadData() {
-      const [provs, vr] = await Promise.all([fetchProviders(), fetchVramStatus()]);
-      if (!active) return;
+      const healthSnap = await fetchProvidersHealth();
+      if (!active || !healthSnap) return;
+      const provs = healthSnap.providers || [];
+      const vr = healthSnap.vram || null;
       setProviders(provs);
-      setVram(vr);
+      if (vr) setVram(vr);
       if (!initialSyncedRef.current && vr?.active_provider && vr?.active_model && (vr?.used_mb ?? 0) > 0) {
         initialSyncedRef.current = true;
         onSelectProvider(vr.active_provider);
@@ -100,38 +112,45 @@ export function useProviderSelector({
       setModels(mList);
       onModelsChange?.(mList);
       if (mList.length > 0) {
-        const stillExists = mList.some((m) => (m.name || m.id) === selectedModel);
+        const currentModel = selectedModelRef.current;
+        const stillExists = mList.some((m) => (m.name || m.id) === currentModel);
         if (!stillExists) {
           const activeM = mList.find((m) => m.is_active);
           onSelectModel(activeM ? activeM.name || activeM.id : mList[0].name || mList[0].id);
         }
-      } else {
-        onSelectModel("");
       }
     });
     return () => controller.abort();
-  }, [selectedProvider, refreshKey, selectedModel, onSelectModel, onModelsChange]);
+  }, [selectedProvider, refreshKey, onSelectModel, onModelsChange]);
 
   useEffect(() => {
     setIsModelReady(Boolean(selectedModel && selectedModel.trim().length > 0));
   }, [selectedModel, setIsModelReady]);
 
   const loadedSet = vram?.loaded_models || [];
-  const isVramLoaded = Boolean(
+  const loadedEntry = loadedSet.find((m) => m.provider === selectedProvider && m.model === selectedModel);
+  const isModelInBackend = Boolean(
     selectedModel &&
-      (loadedSet.some((m) => m.provider === selectedProvider && m.model === selectedModel) ||
+      (loadedEntry ||
         models.some((m) => (m.name === selectedModel || m.id === selectedModel) && m.is_active) ||
-        (vram?.active_provider === selectedProvider && vram?.active_model === selectedModel && (vram?.used_mb ?? 0) > 0))
+        (vram?.active_provider === selectedProvider && vram?.active_model === selectedModel))
+  );
+  const isVramLoaded = Boolean(selectedModel && (isModelInBackend || isGenerating));
+  const isRamOffloaded = Boolean(
+    isVramLoaded &&
+      ((loadedEntry && loadedEntry.vram_mb <= 0 && (vram?.used_mb ?? 0) < 128) ||
+        (!loadedEntry && (vram?.used_mb ?? 0) < 128 && isModelInBackend))
   );
 
   const refreshAllState = useCallback(async () => {
-    const [provs, vr, mList] = await Promise.all([
-      fetchProviders(),
-      fetchVramStatus(),
+    const [healthSnap, mList] = await Promise.all([
+      fetchProvidersHealth(),
       fetchProviderModels(selectedProvider),
     ]);
-    setProviders(provs);
-    setVram(vr);
+    if (healthSnap) {
+      setProviders(healthSnap.providers || []);
+      if (healthSnap.vram) setVram(healthSnap.vram);
+    }
     setModels(mList);
     onModelsChange?.(mList);
   }, [selectedProvider, onModelsChange]);
@@ -148,15 +167,13 @@ export function useProviderSelector({
   const selectedLiveState =
     lifecycle.eventsByProvider[selectedProvider]?.lifecycle_state ||
     selectedProviderObj?.lifecycle_state ||
-    (selectedProviderObj?.status === "running" ? "online" : "offline");
+    (selectedProviderObj?.status === "running" || (isGenerating && Boolean(selectedModel)) ? "online" : "offline");
   const isProviderOnline = providers.length === 0 ? true : selectedLiveState === "online";
 
   useEffect(() => {
     setIsProviderOnline(isProviderOnline);
-    setIsVramModelLoaded(
-      isVramLoaded || loadedSet.some((m) => m.provider === selectedProvider)
-    );
-  }, [isProviderOnline, isVramLoaded, loadedSet, selectedProvider, setIsProviderOnline, setIsVramModelLoaded]);
+    setIsVramModelLoaded(isVramLoaded);
+  }, [isProviderOnline, isVramLoaded, setIsProviderOnline, setIsVramModelLoaded]);
 
   // Never evict VRAM during provider selection; preserve all concurrent providers cleanly
   function handleSwitchProvider(newProviderId: string) {
@@ -274,7 +291,7 @@ export function useProviderSelector({
   return {
     providers, models, vram, loadingStep, loadingMsg, loadElapsed,
     lruNotice, dismissLruNotice: () => setLruNotice(null),
-    isEjecting, isVramLoaded,
+    isEjecting, isVramLoaded, isRamOffloaded,
     providerOpen, setProviderOpen, modelOpen, setModelOpen, providerRef, modelRef,
     handleSwitchProvider, handleSwitchModel, handleLoadModel, handleUnload,
     canManageProviders, ...lifecycle, ...health,

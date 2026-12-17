@@ -198,9 +198,14 @@ class OllamaProvider(BaseProvider):
                     msg_entry["images"] = images_b64
                 ollama_messages.append(msg_entry)
             else:
-                ollama_messages.append({"role": role, "content": str(raw_content or "")})
+                msg_entry = {"role": role, "content": str(raw_content or "")}
+                if raw_msg.get("tool_calls"):
+                    msg_entry["tool_calls"] = raw_msg["tool_calls"]
+                if raw_msg.get("name"):
+                    msg_entry["tool_name"] = raw_msg["name"]
+                ollama_messages.append(msg_entry)
 
-        # Build native Ollama chat payload to strictly honor "think": False/True
+        # Build native Ollama chat payload to strictly honor "think": False/True, tools & format
         ollama_payload: Dict[str, Any] = {
             "model": payload.get("model"),
             "messages": ollama_messages,
@@ -209,6 +214,17 @@ class OllamaProvider(BaseProvider):
         }
         if "think" in payload:
             ollama_payload["think"] = payload["think"]
+        if payload.get("tools"):
+            ollama_payload["tools"] = payload["tools"]
+        rf = payload.get("response_format")
+        if isinstance(rf, dict):
+            rf_type = rf.get("type")
+            if rf_type == "json_object":
+                ollama_payload["format"] = "json"
+            elif rf_type == "json_schema":
+                schema_def = (rf.get("json_schema") or {}).get("schema")
+                if schema_def:
+                    ollama_payload["format"] = schema_def
 
         async with httpx.AsyncClient(timeout=stream_timeout) as client:
             async with client.stream("POST", url, json=ollama_payload) as response:
@@ -225,17 +241,38 @@ class OllamaProvider(BaseProvider):
                         msg = chunk.get("message", {})
                         thinking_chunk = msg.get("thinking")
                         content_chunk = msg.get("content")
+                        tool_calls = msg.get("tool_calls")
                         delta: Dict[str, Any] = {}
                         if thinking_chunk:
                             delta["reasoning"] = thinking_chunk
                         if content_chunk:
                             delta["content"] = content_chunk
+                        if isinstance(tool_calls, list) and tool_calls:
+                            normalized_tcs = []
+                            for idx, tc in enumerate(tool_calls):
+                                fn = (tc.get("function") or {}) if isinstance(tc, dict) else {}
+                                args = fn.get("arguments", {})
+                                args_str = args if isinstance(args, str) else json.dumps(args)
+                                normalized_tcs.append({
+                                    "index": idx,
+                                    "id": tc.get("id") or f"call_{idx}",
+                                    "type": "function",
+                                    "function": {
+                                        "name": fn.get("name", ""),
+                                        "arguments": args_str,
+                                    },
+                                })
+                            delta["tool_calls"] = normalized_tcs
+
+                        finish_r = None
+                        if chunk.get("done"):
+                            finish_r = "tool_calls" if tool_calls else "stop"
 
                         openai_chunk: Dict[str, Any] = {
                             "choices": [
                                 {
                                     "delta": delta,
-                                    "finish_reason": "stop" if chunk.get("done") else None,
+                                    "finish_reason": finish_r,
                                 }
                             ]
                         }

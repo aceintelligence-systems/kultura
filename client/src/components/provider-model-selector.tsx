@@ -17,6 +17,7 @@ interface Props {
   onOpenHub?: (provider?: string) => void;
   onModelsChange?: (models: import("@/types/provider").ModelInfo[]) => void;
   refreshKey?: number;
+  isGenerating?: boolean;
   enabled?: boolean;
 }
 
@@ -30,6 +31,7 @@ export function ProviderModelSelector({
   onOpenHub,
   onModelsChange,
   refreshKey = 0,
+  isGenerating = false,
   enabled = true,
 }: Props) {
   const { can } = useAuthorization();
@@ -45,6 +47,7 @@ export function ProviderModelSelector({
     canLoadModels,
     canManageProviders,
     onModelsChange,
+    isGenerating,
     enabled,
   });
 
@@ -66,6 +69,10 @@ export function ProviderModelSelector({
   const loadedModelsForProvider = (state.vram?.loaded_models || [])
     .filter((m) => m.provider === selectedProvider)
     .map((m) => m.model);
+  const onlineProvidersCount = Math.max(
+    state.providers.filter((p) => p.status === "running").length,
+    isGenerating || state.isVramLoaded ? 1 : 0
+  );
 
   return (
     <>
@@ -104,6 +111,7 @@ export function ProviderModelSelector({
             loadingMsg={state.loadingMsg}
             loadElapsed={state.loadElapsed}
             isVramLoaded={state.isVramLoaded}
+            isRamOffloaded={state.isRamOffloaded}
             canLoadModels={canLoadModels}
             selectedModel={selectedModel}
             isProviderOffline={isProviderOffline}
@@ -112,7 +120,7 @@ export function ProviderModelSelector({
         </div>
 
         <VramTelemetryControls
-          onlineProvidersCount={state.providers.filter((p) => p.status === "running").length}
+          onlineProvidersCount={onlineProvidersCount}
           totalProvidersCount={state.providers.length}
           vram={state.vram}
           canLoadModels={canLoadModels}

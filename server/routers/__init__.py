@@ -16,6 +16,7 @@ from routers.files import router as files_router
 from routers.vram import router as vram_router
 from routers.sidecars import router as sidecars_router
 from routers.integrations import router as integrations_router
+from routers.openai_compat import router as openai_compat_router
 
 __all__ = [
     "providers_router",
@@ -36,4 +37,5 @@ __all__ = [
     "vram_router",
     "sidecars_router",
     "integrations_router",
+    "openai_compat_router",
 ]

@@ -9,6 +9,7 @@ interface ModelLoadStatusProps {
   loadingMsg: string | null;
   loadElapsed: number;
   isVramLoaded: boolean;
+  isRamOffloaded?: boolean;
   canLoadModels: boolean;
   selectedModel: string;
   isProviderOffline: boolean;
@@ -20,6 +21,7 @@ export function ModelLoadStatus({
   loadingMsg,
   loadElapsed,
   isVramLoaded,
+  isRamOffloaded = false,
   canLoadModels,
   selectedModel,
   isProviderOffline,
@@ -56,7 +58,7 @@ export function ModelLoadStatus({
       <div className="flex items-center gap-1.5">
         <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium text-emerald-700 bg-emerald-500/10 border border-emerald-500/25">
           <IconCheck className="w-3 h-3 text-emerald-600" />
-          <span>Active in VRAM</span>
+          <span>{isRamOffloaded ? "Loaded in RAM (CPU)" : "Active in VRAM"}</span>
         </div>
         {canLoadModels && selectedModel && !isProviderOffline && (
           <button

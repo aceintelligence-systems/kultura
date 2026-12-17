@@ -19,9 +19,31 @@ interface ThinkingBlockProps {
   thinkingText?: string;
   isThinking: boolean;
   durationMs: number;
+  thinkLevel?: string;
+  thinkTokens?: number;
+  thinkBudget?: number;
+  thinkCapped?: boolean;
+  sourceBadge?: string | null;
 }
 
-export function ThinkingBlock({ steps = [], thinkingText = "", isThinking, durationMs }: ThinkingBlockProps) {
+const LEVEL_LABELS: Record<string, string> = {
+  fast: "Fast",
+  low: "Low",
+  medium: "Med",
+  high: "High",
+};
+
+export function ThinkingBlock({
+  steps = [],
+  thinkingText = "",
+  isThinking,
+  durationMs,
+  thinkLevel,
+  thinkTokens = 0,
+  thinkBudget = 0,
+  thinkCapped = false,
+  sourceBadge = null,
+}: ThinkingBlockProps) {
   const [expanded, setExpanded] = useState(isThinking);
   const [liveDuration, setLiveDuration] = useState(durationMs);
   const startRef = useRef<number | null>(null);
@@ -65,11 +87,20 @@ export function ThinkingBlock({ steps = [], thinkingText = "", isThinking, durat
 
   const displayMs = durationMs > 0 ? durationMs : liveDuration;
   const seconds = (displayMs / 1000).toFixed(1);
-  const label = isThinking
-    ? `Thinking for ${seconds}s...`
-    : expanded
-      ? `Thought for ${seconds}s`
-      : `Thought for ${seconds}s — Click to expand`;
+  const levelText = LEVEL_LABELS[thinkLevel || ""] || (thinkBudget > 0 ? "Think" : "");
+  const estTokens = thinkTokens > 0 ? thinkTokens : thinkingText ? Math.max(1, Math.round(thinkingText.length / 3.8)) : 0;
+  const budgetPct = thinkBudget > 0 ? Math.min(100, Math.round((estTokens / thinkBudget) * 100)) : 0;
+  const isNearBudget = budgetPct >= 85;
+
+  const tokenPart =
+    thinkBudget > 0
+      ? ` (${estTokens} / ${thinkBudget} tok)`
+      : estTokens > 0
+        ? ` (${estTokens} tok)`
+        : "";
+  const prefix = isThinking ? "Thinking" : "Thought";
+  const levelPart = levelText ? ` · ${levelText}` : "";
+  const label = `${prefix}${levelPart}${tokenPart} · ${seconds}s`;
 
   return (
     <div
@@ -82,19 +113,35 @@ export function ThinkingBlock({ steps = [], thinkingText = "", isThinking, durat
           userToggledRef.current = true;
           setExpanded((p) => !p);
         }}
-        className="flex items-center gap-2.5 w-full px-3.5 py-2 text-left transition-colors hover:bg-[var(--bg-elevated)] cursor-pointer"
+        className="flex items-center justify-between gap-2 w-full px-3.5 py-2 text-left transition-colors hover:bg-[var(--bg-elevated)] cursor-pointer"
       >
-        <span style={{ color: "var(--text-muted)" }}>
-          {expanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+        <span className="flex items-center gap-2 min-w-0">
+          <span style={{ color: "var(--text-muted)" }}>
+            {expanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+          </span>
+          {isThinking && <Spinner />}
+          <span
+            className="text-xs font-mono font-medium truncate"
+            style={{ color: isThinking ? "var(--accent-warm)" : "var(--text-muted)" }}
+          >
+            {label}
+          </span>
         </span>
-        {isThinking && <Spinner />}
-        <span
-          className="text-xs font-mono font-medium"
-          style={{ color: isThinking ? "var(--accent-warm)" : "var(--text-muted)" }}
-        >
-          {label}
-        </span>
+        {sourceBadge && (
+          <span className="px-2 py-0.5 rounded-full text-[10px] font-mono bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--text-secondary)] shrink-0">
+            {sourceBadge}
+          </span>
+        )}
       </button>
+
+      {thinkBudget > 0 && (
+        <div className="w-full h-0.5 bg-[var(--bg-elevated)]">
+          <div
+            className={`h-full transition-all duration-200 ${isNearBudget ? "bg-amber-500" : "bg-[var(--accent-warm)]"}`}
+            style={{ width: `${budgetPct}%` }}
+          />
+        </div>
+      )}
 
       {expanded && (
         <div
@@ -122,6 +169,12 @@ export function ThinkingBlock({ steps = [], thinkingText = "", isThinking, durat
               ))}
             </div>
           )}
+        </div>
+      )}
+
+      {thinkCapped && (
+        <div className="px-3.5 py-1.5 border-t border-[var(--border-subtle)] bg-[var(--bg-shell)] text-[10px] font-mono text-[var(--text-muted)]">
+          Thought capped at {thinkBudget || estTokens} tok · Answer generated
         </div>
       )}
     </div>

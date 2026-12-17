@@ -49,8 +49,13 @@ def _skip_or_read_gguf_val(f, vtype: int) -> Any:
 
 
 def read_gguf_context_meta(path: Path) -> Dict[str, Any]:
-    """Read native architecture, parameter label, and context_length from a GGUF file header."""
-    empty: Dict[str, Any] = {"context_length": None, "architecture": None, "parameter_size": None}
+    """Read native architecture, parameter label, chat template presence, and context_length from a GGUF file header."""
+    empty: Dict[str, Any] = {
+        "context_length": None,
+        "architecture": None,
+        "parameter_size": None,
+        "has_chat_template": None,
+    }
     try:
         stat = path.stat()
         key = str(path)
@@ -76,9 +81,16 @@ def read_gguf_context_meta(path: Path) -> Dict[str, Any]:
                     result["architecture"] = val
                 elif k == "general.size_label" and isinstance(val, str):
                     result["parameter_size"] = val
+                elif k == "tokenizer.chat_template" and isinstance(val, str):
+                    result["has_chat_template"] = bool(val.strip())
                 elif k.endswith(".context_length") and isinstance(val, int) and val > 0:
                     result["context_length"] = val
-                if result["architecture"] and result["parameter_size"] and result["context_length"]:
+                if (
+                    result["architecture"]
+                    and result["parameter_size"]
+                    and result["context_length"]
+                    and result["has_chat_template"] is not None
+                ):
                     break
 
         _GGUF_CACHE[key] = (stat.st_mtime, result)

@@ -1,7 +1,7 @@
 "use client";
 
 import React from "react";
-import { Square, Globe, Mic, Loader2, ArrowUp, BookOpen } from "lucide-react";
+import { Square, Globe, Mic, Loader2, ArrowUp, BookOpen, Wrench } from "lucide-react";
 import type { ChatInferenceSettings, Message } from "@/types/chat";
 import type { ModelInfo } from "@/types/provider";
 import { ChatSettingsPopover } from "./chat-settings-popover";
@@ -86,7 +86,11 @@ export function ComposerControls({
           />
 
           {settings && onUpdateSettings && (
-            <ThinkingModeControls settings={settings} onUpdateSettings={onUpdateSettings} />
+            <ThinkingModeControls
+              settings={settings}
+              onUpdateSettings={onUpdateSettings}
+              modelInfo={activeModelInfo}
+            />
           )}
 
           {settings && onUpdateSettings && (
@@ -128,6 +132,27 @@ export function ComposerControls({
               <BookOpen size={12} />
               <span>KB</span>
               {settings.use_knowledge_base && <span className="w-1.5 h-1.5 rounded-full bg-[var(--accent-warm)]" />}
+            </button>
+          )}
+
+          {settings && onUpdateSettings && (
+            <button
+              type="button"
+              onClick={() => onUpdateSettings({ use_mcp_tools: !settings.use_mcp_tools })}
+              className={`flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-medium border transition-colors cursor-pointer ${
+                settings.use_mcp_tools
+                  ? "bg-[var(--bg-elevated)] text-[var(--accent-warm)] border-[var(--accent-warm)]"
+                  : "text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] border-transparent"
+              }`}
+              title={
+                settings.use_mcp_tools
+                  ? "MCP Tools: Enabled (model can call calculate, clock, workspace & web_fetch)"
+                  : "MCP Tools: Off (Click to allow model to invoke Kultura MCP tools)"
+              }
+            >
+              <Wrench size={12} />
+              <span>Tools</span>
+              {settings.use_mcp_tools && <span className="w-1.5 h-1.5 rounded-full bg-[var(--accent-warm)]" />}
             </button>
           )}
 

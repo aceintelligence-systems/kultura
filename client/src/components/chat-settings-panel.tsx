@@ -142,7 +142,7 @@ export function ChatSettingsPanel({
 
         <div className="flex flex-col gap-1">
           <div className="flex justify-between items-center text-[11px]">
-            <span className="text-[var(--text-secondary)]">Max Tokens</span>
+            <span className="text-[var(--text-secondary)]">Answer Max Tokens</span>
             <span className="font-mono text-[var(--text-primary)]">{settings.max_tokens}</span>
           </div>
           <input

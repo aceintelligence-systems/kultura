@@ -52,12 +52,15 @@ async def list_provider_models(
     current_user: UserModel = Depends(get_current_user),
 ):
     """
-    Returns available models for the specified provider.
+    Returns available models for the specified provider enriched with ModelCapabilities.
     For single-model engines (llama.cpp, koboldcpp), scans /models/*.gguf even if stopped.
     """
+    from core.model_capabilities import enrich_model_info
+
     try:
         p = get_provider(provider_name)
-        return await p.list_models()
+        models = await p.list_models()
+        return [enrich_model_info(m) for m in models]
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))
     except Exception as e:

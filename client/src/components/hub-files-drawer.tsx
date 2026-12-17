@@ -156,6 +156,7 @@ export function HubFilesDrawer({
                     {modelDetails.files.map((f) => (
                       <HubFileRow
                         key={f.filename}
+                        repoId={selectedRepoId}
                         file={f}
                         provider={targetProviders[f.filename] || initialProvider}
                         onChangeProvider={onChangeTargetProvider}
