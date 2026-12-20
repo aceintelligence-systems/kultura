@@ -9,6 +9,8 @@ from core.registry import list_docker_providers
 from schemas.provider_schemas import ModelCapabilitiesSchema, ProviderStatus, VramStatus
 from services.docker_manager import docker_manager
 from services.providers import get_provider, get_all_providers
+from services.model_state import ModelState, RESIDENT_STATES, model_state_tracker
+from services.oom_fallback import format_oom_message, is_oom_error, plan_oom_fallbacks
 
 logger = logging.getLogger("kultura.orchestrator")
 
@@ -99,6 +101,10 @@ class VramOrchestrator:
                 models = []
                 models_count = 0
 
+            model_names = [m.name or m.id for m in models if (m.name or m.id)]
+            if model_names:
+                model_state_tracker.sync_on_disk(name, model_names)
+
             active_model = self.active_model if (self.active_provider == name and is_healthy) else None
             if is_healthy and not active_model and models:
                 active_entry = next((m for m in models if getattr(m, "is_active", False)), None)
@@ -106,6 +112,11 @@ class VramOrchestrator:
                     active_model = active_entry.name or active_entry.id
                     self.active_provider = name
                     self.active_model = active_model
+
+            if is_healthy and active_model:
+                state = model_state_tracker.get_state(name, active_model)
+                if state in (ModelState.ABSENT, ModelState.ON_DISK, ModelState.EVICTED, ModelState.ERROR):
+                    model_state_tracker.mark_ready(name, active_model, message="Active in engine")
 
             active_caps = None
             if active_model:
@@ -238,6 +249,19 @@ class VramOrchestrator:
                 logger.debug(f"Error listing external provider models for {ext_name}: {e}")
 
         synced = vram_manager.sync_observed(observed)
+        for entry in synced:
+            entry_provider = entry["provider"]
+            entry_model = entry["model"]
+            state = model_state_tracker.get_state(entry_provider, entry_model)
+            if state not in (ModelState.LOADING, ModelState.WARMING_UP):
+                model_state_tracker.sync_on_disk(entry_provider, [entry_model])
+                if state not in RESIDENT_STATES:
+                    model_state_tracker.mark_ready(
+                        entry_provider,
+                        entry_model,
+                        message="Observed resident in VRAM",
+                        vram_bytes=int(float(entry.get("vram_mb") or 0.0) * 1024 * 1024),
+                    )
         if synced:
             newest = max(synced, key=lambda x: x["loaded_at"])
             self.active_provider = self.active_provider or newest["provider"]
@@ -282,10 +306,37 @@ class VramOrchestrator:
                 await docker_manager.stop_container(spec.container_name, timeout=5)
 
         vram_manager.mark_unloaded()
+        model_state_tracker.evict_all("VRAM globally ejected")
         self.active_provider = None
         self.active_model = None
         logger.info("VRAM eviction complete. GPU memory freed.")
         return True
+
+    async def _list_model_names(self, provider_name: str, provider: Any) -> List[str]:
+        try:
+            models = await provider.list_models()
+            return [m.name or m.id for m in models if (m.name or m.id)]
+        except Exception:
+            return []
+
+    def _state_progress_payload(
+        self,
+        provider_name: str,
+        model_name: str,
+        payload: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        record = model_state_tracker.get_record(provider_name, model_name) or {}
+        enriched = dict(payload)
+        enriched.setdefault("provider", provider_name)
+        enriched.setdefault("model", model_name)
+        enriched["state"] = record.get("state")
+        if record.get("progress") is not None:
+            enriched["progress"] = record.get("progress")
+        if record.get("load_time_ms") is not None:
+            enriched.setdefault("load_time_ms", record.get("load_time_ms"))
+        if record.get("error"):
+            enriched.setdefault("error", record.get("error"))
+        return enriched
 
     async def load_model(
         self, provider_name: str, model_name: str, mmproj: Optional[str] = None
@@ -295,86 +346,228 @@ class VramOrchestrator:
         1. Reuses resident weights without reload if (provider, model) is already loaded.
         2. Queries live free VRAM; co-resides when free_vram >= estimated_vram + 300MB.
         3. Only evicts oldest loaded model (LRU) when free_vram is insufficient.
+
+        Every stage updates the formal ModelStateTracker (ON_DISK -> LOADING ->
+        WARMING_UP -> READY/ERROR) and SSE payloads carry `state` + `progress`.
+        OOM failures include an ordered quant/CPU-offload fallback ladder.
         """
         from services.vram_manager import vram_manager
         from services.provider_manager import provider_manager
 
-        async with self._lock:
-            provider_manager.begin_model_load(provider_name)
-            target = get_provider(provider_name)
-            cur_vram = await self.get_vram_status()
-            already_resident = any(
-                m.provider == provider_name and m.model == model_name for m in cur_vram.loaded_models
-            )
-            if already_resident and await target.check_health():
-                provider_manager.finish_model_load(provider_name)
-                self.active_provider = provider_name
-                self.active_model = model_name
-                self.touch()
-                yield {
-                    "step": "ready",
-                    "message": f"{model_name} is already active in VRAM",
-                    "provider": provider_name,
-                    "model": model_name,
-                }
-                return
+        completed = False
+        started_load = False
 
-            est_mb = await vram_manager.estimate_model_vram_mb(target, model_name)
-            evictions = vram_manager.plan_evictions(provider_name, model_name, est_mb, cur_vram.free_mb)
+        async def _error_event(msg: str) -> Dict[str, Any]:
+            names = await self._list_model_names(provider_name, target)
+            oom = is_oom_error(msg)
+            if oom:
+                msg = format_oom_message(target.display_name, model_name, names)
+            model_state_tracker.mark_error(provider_name, model_name, msg)
+            payload: Dict[str, Any] = {
+                "step": "error",
+                "message": msg,
+                "provider": provider_name,
+                "model": model_name,
+            }
+            if oom:
+                payload["error_type"] = "gpu_oom"
+                payload["fallback_ladder"] = plan_oom_fallbacks(model_name, names)
+            return self._state_progress_payload(provider_name, model_name, payload)
 
-            if evictions:
-                evicted_labels = [f"{e['model']} ({e['provider']})" for e in evictions]
-                yield {
-                    "step": "warning",
-                    "message": (
-                        f"Insufficient free VRAM ({cur_vram.free_mb:.0f} MB free, ~{est_mb + 300:.0f} MB needed). "
-                        f"LRU evicting: {', '.join(evicted_labels)}"
-                    ),
-                    "evicted": [e["model"] for e in evictions],
-                }
-                for ev in evictions:
-                    try:
-                        await get_provider(ev["provider"]).unload(ev["model"])
-                    except Exception as e:
-                        logger.debug(f"LRU unload notice ({ev['provider']}:{ev['model']}): {e}")
-                    vram_manager.mark_unloaded(ev["provider"], ev["model"])
-                await asyncio.sleep(0.4)
-            elif cur_vram.loaded_models:
-                yield {
-                    "step": "loading_weights_to_vram",
-                    "message": f"VRAM headroom OK ({cur_vram.free_mb:.0f} MB free) — co-residing {model_name}...",
-                }
+        try:
+            async with self._lock:
+                provider_manager.begin_model_load(provider_name)
+                target = get_provider(provider_name)
+                cur_vram = await self.get_vram_status()
+                already_resident = any(
+                    m.provider == provider_name and m.model == model_name for m in cur_vram.loaded_models
+                )
+                if already_resident and await target.check_health():
+                    provider_manager.finish_model_load(provider_name)
+                    model_state_tracker.sync_on_disk(provider_name, [model_name])
+                    if not model_state_tracker.is_ready(provider_name, model_name):
+                        model_state_tracker.mark_ready(
+                            provider_name,
+                            model_name,
+                            message=f"{model_name} already resident in VRAM",
+                        )
+                    self.active_provider = provider_name
+                    self.active_model = model_name
+                    self.touch()
+                    completed = True
+                    yield self._state_progress_payload(
+                        provider_name,
+                        model_name,
+                        {
+                            "step": "ready",
+                            "message": f"{model_name} is already active in VRAM",
+                            "provider": provider_name,
+                            "model": model_name,
+                        },
+                    )
+                    return
 
-            has_error = False
-            async for progress in target.load(model_name, mmproj):
-                yield progress
-                if progress.get("step") == "error":
+                model_state_tracker.sync_on_disk(provider_name, [model_name])
+                started_load = True
+                model_state_tracker.mark_loading(
+                    provider_name,
+                    model_name,
+                    message=f"Preparing {model_name} for GPU VRAM...",
+                    progress=15,
+                )
+
+                est_mb = await vram_manager.estimate_model_vram_mb(target, model_name)
+                evictions = vram_manager.plan_evictions(provider_name, model_name, est_mb, cur_vram.free_mb)
+
+                if evictions:
+                    evicted_labels = [f"{e['model']} ({e['provider']})" for e in evictions]
+                    yield self._state_progress_payload(
+                        provider_name,
+                        model_name,
+                        {
+                            "step": "warning",
+                            "message": (
+                                f"Insufficient free VRAM ({cur_vram.free_mb:.0f} MB free, ~{est_mb + 300:.0f} MB needed). "
+                                f"LRU evicting: {', '.join(evicted_labels)}"
+                            ),
+                            "evicted": [e["model"] for e in evictions],
+                        },
+                    )
+                    for ev in evictions:
+                        model_state_tracker.mark_evicted(
+                            ev["provider"],
+                            ev["model"],
+                            message=f"LRU evicted to make room for {model_name}",
+                        )
+                        try:
+                            await get_provider(ev["provider"]).unload(ev["model"])
+                        except Exception as e:
+                            logger.debug(f"LRU unload notice ({ev['provider']}:{ev['model']}): {e}")
+                        vram_manager.mark_unloaded(ev["provider"], ev["model"])
+                    await asyncio.sleep(0.4)
+                elif cur_vram.loaded_models:
+                    yield self._state_progress_payload(
+                        provider_name,
+                        model_name,
+                        {
+                            "step": "loading_weights_to_vram",
+                            "message": f"VRAM headroom OK ({cur_vram.free_mb:.0f} MB free) — co-residing {model_name}...",
+                        },
+                    )
+
+                has_error = False
+                try:
+                    async for progress in target.load(model_name, mmproj):
+                        step = progress.get("step")
+                        message = progress.get("message", "")
+                        if step == "error":
+                            has_error = True
+                            completed = True
+                            yield await _error_event(message)
+                            return
+                        if step == "starting_container":
+                            model_state_tracker.mark_loading(
+                                provider_name, model_name, message=message or "Starting engine...", progress=35
+                            )
+                        elif step == "loading_weights_to_vram":
+                            model_state_tracker.mark_loading(
+                                provider_name, model_name, message=message or "Loading weights into VRAM...", progress=60
+                            )
+                        elif step == "ready":
+                            model_state_tracker.mark_warming_up(
+                                provider_name, model_name, message="Verifying engine health...", progress=90
+                            )
+                        else:
+                            progress_val = int(progress.get("progress") or 70)
+                            model_state_tracker.mark_loading(
+                                provider_name, model_name, message=message or "Loading weights...", progress=progress_val
+                            )
+                        yield self._state_progress_payload(provider_name, model_name, progress)
+                except (asyncio.CancelledError, GeneratorExit):
+                    raise
+                except Exception as exc:
                     has_error = True
-                    break
+                    completed = True
+                    yield await _error_event(str(exc))
+                    return
 
-            if has_error:
-                return
+                if has_error:
+                    completed = True
+                    return
 
-            ready = await target.check_health()
-            if ready:
-                provider_manager.finish_model_load(provider_name)
-                vram_manager.mark_loaded(provider_name, model_name, est_mb)
-                self.active_provider = provider_name
-                self.active_model = model_name
-                self.touch()
-                yield {
-                    "step": "ready",
-                    "message": f"{model_name} active in GPU VRAM on {target.display_name}",
-                    "provider": provider_name,
-                    "model": model_name,
-                }
-            else:
-                yield {
-                    "step": "error",
-                    "message": f"Provider {target.display_name} is unreachable. Start it in the Provider menu first.",
-                    "provider": provider_name,
-                    "model": model_name,
-                }
+                model_state_tracker.mark_warming_up(
+                    provider_name, model_name, message="Checking engine readiness...", progress=90
+                )
+                ready = await target.check_health()
+                engine_verification: Optional[Dict[str, Any]] = None
+                if ready and callable(getattr(target, "inspect_model", None)):
+                    try:
+                        for attempt in range(5):
+                            engine_verification = await target.inspect_model(model_name)
+                            if (
+                                engine_verification.get("available")
+                                and engine_verification.get("exists")
+                                and engine_verification.get("resident")
+                            ):
+                                break
+                            if attempt < 4:
+                                await asyncio.sleep(0.3)
+                        ready = bool(
+                            engine_verification.get("available")
+                            and engine_verification.get("exists")
+                            and engine_verification.get("resident")
+                        )
+                    except Exception as exc:
+                        engine_verification = {"detail": f"Engine verification failed: {str(exc)[:140]}"}
+                        ready = False
+                if ready:
+                    provider_manager.finish_model_load(provider_name)
+                    vram_manager.mark_loaded(provider_name, model_name, est_mb)
+                    model_state_tracker.mark_ready(
+                        provider_name,
+                        model_name,
+                        message=f"{model_name} active in GPU VRAM on {target.display_name}",
+                        vram_bytes=int(est_mb * 1024 * 1024),
+                    )
+                    self.active_provider = provider_name
+                    self.active_model = model_name
+                    self.touch()
+                    completed = True
+                    yield self._state_progress_payload(
+                        provider_name,
+                        model_name,
+                        {
+                            "step": "ready",
+                            "message": f"{model_name} active in GPU VRAM on {target.display_name}",
+                            "provider": provider_name,
+                            "model": model_name,
+                        },
+                    )
+                else:
+                    completed = True
+                    verify_detail = (
+                        str(engine_verification.get("detail") or "").strip()
+                        if isinstance(engine_verification, dict)
+                        else ""
+                    )
+                    if verify_detail:
+                        yield await _error_event(
+                            f"Model {model_name} did not verify ready on {target.display_name}: {verify_detail}"
+                        )
+                    else:
+                        yield await _error_event(
+                            f"Provider {target.display_name} is unreachable. Start it in the Provider menu first."
+                        )
+        finally:
+            if not completed and started_load:
+                try:
+                    current = model_state_tracker.get_state(provider_name, model_name)
+                    if current in (ModelState.LOADING, ModelState.WARMING_UP):
+                        model_state_tracker.mark_error(
+                            provider_name, model_name, "Model load stream cancelled before completion"
+                        )
+                except Exception:
+                    pass
 
     async def _idle_worker(self):
         """Periodic loop monitoring inactivity and auto-unloading VRAM."""

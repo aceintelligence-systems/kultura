@@ -21,30 +21,24 @@ class KoboldCppProvider(BaseProvider):
         return settings.KOBOLDCPP_BASE_URL
 
     async def _resolve_url(self) -> str:
-        candidates = ["http://kultura-koboldcpp:5001", "http://koboldcpp:5001", settings.KOBOLDCPP_BASE_URL, settings.LOCAL_KOBOLDCPP_URL]
-        for url in candidates:
+        candidates = ["http://kultura-koboldcpp:5001", settings.KOBOLDCPP_BASE_URL, settings.LOCAL_KOBOLDCPP_URL]
+        for url in dict.fromkeys(candidates):
             try:
                 async with httpx.AsyncClient(timeout=1.0) as client:
-                    resp = await client.get(f"{url}/health")
+                    resp = await client.get(f"{url}/api/v1/model")
                     if resp.status_code == 200:
-                        return url
-                    resp2 = await client.get(f"{url}/api/v1/model")
-                    if resp2.status_code == 200:
                         return url
             except Exception:
                 pass
         return settings.KOBOLDCPP_BASE_URL
 
     async def check_health(self) -> bool:
-        candidates = ["http://kultura-koboldcpp:5001", "http://koboldcpp:5001", settings.KOBOLDCPP_BASE_URL, settings.LOCAL_KOBOLDCPP_URL]
-        for url in candidates:
+        candidates = ["http://kultura-koboldcpp:5001", settings.KOBOLDCPP_BASE_URL, settings.LOCAL_KOBOLDCPP_URL]
+        for url in dict.fromkeys(candidates):
             try:
                 async with httpx.AsyncClient(timeout=1.0) as client:
-                    resp = await client.get(f"{url}/health")
+                    resp = await client.get(f"{url}/api/v1/model")
                     if resp.status_code == 200:
-                        return True
-                    resp2 = await client.get(f"{url}/api/v1/model")
-                    if resp2.status_code == 200:
                         return True
             except Exception:
                 pass
@@ -141,13 +135,24 @@ class KoboldCppProvider(BaseProvider):
 
         yield {"step": "loading_weights_to_vram", "message": "Allocating CuBLAS layers in VRAM..."}
         ready = False
-        for _ in range(60):
+        for attempt in range(120):
             await asyncio.sleep(1.0)
+            if attempt >= 3:
+                cstatus = docker_manager.get_container_status(self.container_name)
+                if cstatus.get("exists") and not cstatus.get("running"):
+                    yield {
+                        "step": "error",
+                        "message": f"KoboldCpp container exited while loading {model} (possible VRAM OOM or incompatible GGUF).",
+                    }
+                    return
             if await self.check_health():
                 ready = True
                 break
 
-        yield {"step": "ready", "message": f"KoboldCpp loaded {model} successfully"}
+        if ready:
+            yield {"step": "ready", "message": f"KoboldCpp loaded {model} successfully"}
+        else:
+            yield {"step": "error", "message": f"KoboldCpp did not finish loading {model} within 120s."}
 
     async def chat_completion_stream(self, payload: Dict[str, Any]) -> AsyncGenerator[str, None]:
         base_url = await self._resolve_url()

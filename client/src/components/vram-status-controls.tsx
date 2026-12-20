@@ -1,7 +1,7 @@
 "use client";
 
 import { Lock } from "lucide-react";
-import type { VramStatus } from "@/types/provider";
+import type { ModelHealthReport, VramStatus } from "@/types/provider";
 import { IconCheck, IconPlay, IconEject, IconSpinner, IconActivity } from "./provider-icons";
 
 interface ModelLoadStatusProps {
@@ -11,6 +11,7 @@ interface ModelLoadStatusProps {
   isVramLoaded: boolean;
   isRamOffloaded?: boolean;
   canLoadModels: boolean;
+  canAutoStartProvider?: boolean;
   selectedModel: string;
   isProviderOffline: boolean;
   onLoadModel: () => void;
@@ -23,6 +24,7 @@ export function ModelLoadStatus({
   isVramLoaded,
   isRamOffloaded = false,
   canLoadModels,
+  canAutoStartProvider = false,
   selectedModel,
   isProviderOffline,
   onLoadModel,
@@ -64,10 +66,10 @@ export function ModelLoadStatus({
           <button
             type="button"
             onClick={onLoadModel}
-            title="Reload weights in VRAM"
+            title="Reload Model — reload weights into GPU VRAM (evicts only if VRAM is full)"
             className="px-2.5 py-1.5 rounded-full text-[11px] font-medium border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] transition cursor-pointer"
           >
-            Reload
+            Reload Model
           </button>
         )}
       </div>
@@ -75,15 +77,18 @@ export function ModelLoadStatus({
   }
 
   if (canLoadModels) {
+    const blockedOffline = isProviderOffline && !canAutoStartProvider;
     return (
       <button
         onClick={onLoadModel}
-        disabled={!selectedModel || isProviderOffline}
+        disabled={!selectedModel || blockedOffline}
         title={
-          isProviderOffline
+          blockedOffline
             ? "Provider is offline | turn ON the provider switch first"
             : !selectedModel
             ? "Select a model first"
+            : isProviderOffline
+            ? "Start provider container and load selected model into GPU VRAM"
             : "Load model into GPU VRAM (co-resides when VRAM permits, LRU evicts only if full)"
         }
         className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-medium bg-[var(--accent-primary)] text-[var(--accent-primary-fg)] hover:opacity-90 transition-opacity disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
@@ -106,8 +111,11 @@ export function ModelLoadStatus({
 }
 
 interface VramTelemetryControlsProps {
-  onlineProvidersCount: number;
-  totalProvidersCount: number;
+  modelHealth: ModelHealthReport | null;
+  isCheckingModelHealth: boolean;
+  selectedModel: string;
+  onlineProvidersCount?: number;
+  totalProvidersCount?: number;
   vram: VramStatus | null;
   canLoadModels: boolean;
   isEjecting: boolean;
@@ -116,28 +124,69 @@ interface VramTelemetryControlsProps {
 }
 
 export function VramTelemetryControls({
-  onlineProvidersCount,
-  totalProvidersCount,
+  modelHealth,
+  isCheckingModelHealth,
+  selectedModel,
+  onlineProvidersCount = 0,
+  totalProvidersCount = 0,
   vram,
   canLoadModels,
   isEjecting,
   onOpenHealth,
   onUnload,
 }: VramTelemetryControlsProps) {
+  const failedChecks = modelHealth?.checks.filter((c) => !c.passed && !c.skipped) ?? [];
+  const engineSummary =
+    totalProvidersCount > 0
+      ? ` Engines online: ${onlineProvidersCount}/${totalProvidersCount} (on-demand).`
+      : "";
+  const healthTitle = modelHealth
+    ? `Model readiness for ${modelHealth.model || selectedModel || "active model"}: ${modelHealth.score} checks passed${
+        failedChecks.length > 0
+          ? ` — failing: ${failedChecks.map((c) => c.label).join("; ")}`
+          : " — all checks passed"
+      }.${engineSummary} Click to inspect the 5-point checklist.`
+    : `No model health report yet for ${selectedModel || "the selected model"}. Click to run the 5-point readiness checklist.${engineSummary}`;
+  const scoreTone = isCheckingModelHealth && !modelHealth
+    ? "text-[var(--text-muted)]"
+    : modelHealth?.healthy
+    ? "text-emerald-500"
+    : modelHealth && modelHealth.passed >= 3
+    ? "text-amber-500"
+    : modelHealth
+    ? "text-red-500"
+    : "text-[var(--text-muted)]";
+
   return (
     <div className="flex items-center gap-2.5">
       <button
         type="button"
         onClick={onOpenHealth}
-        title={`Inference Health: ${onlineProvidersCount}/${totalProvidersCount} engines active. Click to inspect.`}
+        title={healthTitle}
+        aria-label={healthTitle}
         className="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[var(--bg-surface)] hover:bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
       >
         <IconActivity className="w-3 h-3 text-[var(--accent-warm)]" />
         <span className="font-medium text-[11px]">Health</span>
-        <span className={`font-mono text-[11px] flex items-center gap-1 ${onlineProvidersCount > 0 ? "text-emerald-500" : "text-amber-500"}`}>
-          <span>{onlineProvidersCount}/{totalProvidersCount}</span>
-          {onlineProvidersCount > 0 && onlineProvidersCount < totalProvidersCount && (
-            <span className="text-[10px] text-[var(--text-muted)] font-sans">(On-Demand)</span>
+        <span className={`font-mono text-[11px] flex items-center gap-1 ${scoreTone}`}>
+          {isCheckingModelHealth ? (
+            <>
+              <IconSpinner className="w-3 h-3 animate-spin" />
+              {modelHealth ? (
+                <span>{modelHealth.score}</span>
+              ) : (
+                <span className="text-[10px] font-sans text-[var(--text-muted)]">Checking...</span>
+              )}
+            </>
+          ) : modelHealth ? (
+            <>
+              <span>{modelHealth.score}</span>
+              <span className="text-[10px] font-sans text-[var(--text-muted)]">
+                {modelHealth.healthy ? "ready" : "issues"}
+              </span>
+            </>
+          ) : (
+            <span className="text-[10px] font-sans text-[var(--text-muted)]">Check</span>
           )}
         </span>
       </button>

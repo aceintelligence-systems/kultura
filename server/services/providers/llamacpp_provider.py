@@ -136,10 +136,18 @@ class LlamaCppProvider(BaseProvider):
 
         yield {"step": "loading_weights_to_vram", "message": "Allocating CUDA layers to 4GB VRAM..."}
 
-        # Poll health endpoint
+        # Poll health endpoint while watching for early container crash/OOM
         ready = False
-        for _ in range(60):
+        for attempt in range(60):
             await asyncio.sleep(1.0)
+            if attempt >= 2:
+                cstatus = docker_manager.get_container_status(self.container_name)
+                if cstatus.get("exists") and not cstatus.get("running"):
+                    yield {
+                        "step": "error",
+                        "message": f"llama.cpp container exited while loading {model} (possible VRAM OOM or incompatible GGUF).",
+                    }
+                    return
             try:
                 base_url = await self._resolve_url()
                 async with httpx.AsyncClient(timeout=1.0) as client:
@@ -153,7 +161,7 @@ class LlamaCppProvider(BaseProvider):
         if ready:
             yield {"step": "ready", "message": f"llama.cpp loaded {model} successfully"}
         else:
-            yield {"step": "ready", "message": f"llama.cpp container started for {model}"}
+            yield {"step": "error", "message": f"llama.cpp did not finish loading {model} within 60s."}
 
     async def chat_completion_stream(self, payload: Dict[str, Any]) -> AsyncGenerator[str, None]:
         base_url = await self._resolve_url()

@@ -11,6 +11,19 @@ from services.providers.base import BaseProvider
 logger = logging.getLogger("kultura.provider.ollama")
 
 
+def _ollama_name_matches(candidate: str, target: str) -> bool:
+    """Compare Ollama model tags while treating a missing ':latest' tag as equivalent."""
+    def _normalize(value: str) -> str:
+        low = (value or "").strip().lower()
+        if low.startswith("library/"):
+            low = low.split("/", 1)[1]
+        if low and ":" not in low:
+            low = f"{low}:latest"
+        return low
+
+    return _normalize(candidate) == _normalize(target)
+
+
 class OllamaProvider(BaseProvider):
     @property
     def name(self) -> str:
@@ -53,6 +66,72 @@ class OllamaProvider(BaseProvider):
 
     async def check_health(self) -> bool:
         return (await self._find_healthy_url()) is not None
+
+    async def inspect_model(self, model: str) -> Dict[str, Any]:
+        """Verify a model exists (POST /api/show) and is resident in VRAM (GET /api/ps)."""
+        result: Dict[str, Any] = {
+            "available": False,
+            "exists": False,
+            "resident": False,
+            "has_chat_template": None,
+            "detail": "Ollama model inspection unavailable",
+        }
+        if not model:
+            result["detail"] = "No model selected"
+            return result
+
+        base_url = await self._resolve_url()
+        try:
+            async with httpx.AsyncClient(timeout=2.5) as client:
+                show_resp = await client.post(f"{base_url}/api/show", json={"name": model})
+                if show_resp.status_code in (400, 404, 422):
+                    show_resp = await client.post(f"{base_url}/api/show", json={"model": model})
+                if show_resp.status_code == 200:
+                    result["available"] = True
+                    show_data = show_resp.json() or {}
+                    template = show_data.get("template") or show_data.get("system_template")
+                    if isinstance(template, str):
+                        result["has_chat_template"] = bool(template.strip())
+                    elif isinstance(show_data.get("capabilities"), list):
+                        caps = {str(c).lower() for c in show_data["capabilities"]}
+                        if caps:
+                            result["has_chat_template"] = bool(caps & {"chat", "completion"})
+                    result["exists"] = True
+                else:
+                    result["available"] = show_resp.status_code not in (400, 404, 422)
+                    result["detail"] = f"/api/show returned HTTP {show_resp.status_code}"
+                    return result
+
+                if not result["exists"]:
+                    return result
+
+                ps_resp = await client.get(f"{base_url}/api/ps")
+                if ps_resp.status_code != 200:
+                    result["detail"] = f"/api/show OK; /api/ps returned HTTP {ps_resp.status_code}"
+                    return result
+
+                loaded = ps_resp.json().get("models", []) or []
+                for pm in loaded:
+                    names = [pm.get("name"), pm.get("model")]
+                    if any(
+                        isinstance(n, str) and _ollama_name_matches(n, model)
+                        for n in names
+                    ):
+                        result["resident"] = True
+                        size_vram = pm.get("size_vram") or pm.get("size") or 0
+                        if isinstance(size_vram, (int, float)) and size_vram > 0:
+                            result["vram_mb"] = round(size_vram / (1024 * 1024), 1)
+                        break
+                if result["resident"]:
+                    vram_note = (
+                        f" ({result['vram_mb']:.0f} MB VRAM)" if result.get("vram_mb") else ""
+                    )
+                    result["detail"] = f"/api/show OK; resident in /api/ps{vram_note}"
+                else:
+                    result["detail"] = "/api/show OK but model is not resident in /api/ps"
+        except Exception as exc:
+            result["detail"] = f"Ollama inspection failed: {str(exc)[:140]}"
+        return result
 
     async def list_models(self) -> List[ModelInfo]:
         from services.context_meta import fetch_ollama_model_meta
@@ -148,20 +227,45 @@ class OllamaProvider(BaseProvider):
         base_url = await self._resolve_url()
         yield {"step": "loading_weights_to_vram", "message": f"Loading {model} weights into GPU VRAM..."}
 
-        # Step 2: Trigger preload with 10m keep_alive
+        # Step 2: Trigger preload with 10m keep_alive (use /api/embed for embedding-only models)
+        err_msg = None
+        is_embed_name = any(tok in model.lower() for tok in ("embed", "bge-", "e5-"))
         try:
             async with httpx.AsyncClient(timeout=120.0) as client:
-                resp = await client.post(
-                    f"{base_url}/api/generate",
-                    json={"model": model, "keep_alive": "10m"},
+                if not is_embed_name:
+                    resp = await client.post(
+                        f"{base_url}/api/generate",
+                        json={"model": model, "keep_alive": "10m"},
+                    )
+                    if resp.status_code == 200:
+                        yield {"step": "ready", "message": f"{model} is ready in VRAM"}
+                        return
+                    try:
+                        err_msg = resp.json().get("error") or resp.text
+                    except Exception:
+                        err_msg = resp.text or f"HTTP {resp.status_code}"
+                    if "does not support generate" not in str(err_msg).lower():
+                        logger.error(f"Ollama load failed ({resp.status_code}) for {model}: {err_msg}")
+                        yield {"step": "error", "message": f"Failed to load {model} in Ollama: {err_msg or 'unknown error'}"}
+                        return
+
+                embed_resp = await client.post(
+                    f"{base_url}/api/embed",
+                    json={"model": model, "input": "warmup", "keep_alive": "10m"},
                 )
-                if resp.status_code == 200:
-                    yield {"step": "ready", "message": f"{model} is ready in VRAM"}
+                if embed_resp.status_code == 200:
+                    yield {"step": "ready", "message": f"{model} embedding weights ready in VRAM"}
                     return
+                try:
+                    err_msg = embed_resp.json().get("error") or embed_resp.text
+                except Exception:
+                    err_msg = embed_resp.text or f"HTTP {embed_resp.status_code}"
+                logger.error(f"Ollama embed load failed ({embed_resp.status_code}) for {model}: {err_msg}")
         except Exception as e:
+            err_msg = str(e)
             logger.error(f"Error loading model in Ollama: {e}")
 
-        yield {"step": "ready", "message": f"Preload complete for {model}"}
+        yield {"step": "error", "message": f"Failed to load {model} in Ollama: {err_msg or 'unknown error'}"}
 
     async def chat_completion_stream(self, payload: Dict[str, Any]) -> AsyncGenerator[str, None]:
         import json

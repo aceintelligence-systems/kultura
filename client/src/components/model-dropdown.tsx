@@ -45,14 +45,14 @@ export function ModelDropdown({
         }`}
       >
         <span className="truncate font-mono text-[11px]">
-          {isProviderOffline ? "Provider offline" : selectedModel || "No models available"}
+          {selectedModel || (isProviderOffline ? "Provider offline" : "No models available")}
         </span>
         <IconChevronDown className={`w-3 h-3 text-[var(--text-muted)] shrink-0 transition-transform ${isOpen ? "rotate-180" : ""}`} />
       </button>
 
       {isOpen && (
         <div className="absolute left-0 top-full mt-1.5 w-72 max-h-64 overflow-y-auto rounded-xl bg-[var(--bg-surface)] border border-[var(--border-strong)] py-1.5 z-50 shadow-sm">
-          {isProviderOffline ? (
+          {isProviderOffline && models.length === 0 ? (
             <div className="px-3 py-2.5 text-xs text-[var(--text-muted)]">
               <p className="text-[var(--text-primary)] font-medium">
                 {currentProviderObj?.display_name || selectedLabel} is offline
@@ -68,10 +68,22 @@ export function ModelDropdown({
               )}
             </div>
           ) : models.length > 0 ? (
-            models.map((m) => {
+            <>
+              {isProviderOffline && (
+                <div className="px-3 py-1 text-[10px] font-mono text-[var(--text-muted)] border-b border-[var(--border-subtle)] mb-1">
+                  Offline — Load Model will auto-start
+                </div>
+              )}
+              {models.map((m) => {
               const mName = m.name || m.id;
               const isSelected = selectedModel === mName;
               const isResident = m.is_active || loadedModelsForProvider.includes(mName);
+              const caps = m.capabilities;
+              const isBase = caps
+                ? caps.tier === "base_completion" || caps.supports_chat === false
+                : m.is_base_model === true || m.has_chat_template === false;
+              const supportsThinking = caps?.supports_thinking ?? false;
+              const supportsVision = caps?.supports_vision ?? m.supports_vision ?? false;
               return (
                 <button
                   key={m.id || mName}
@@ -85,6 +97,37 @@ export function ModelDropdown({
                 >
                   <span className="truncate font-mono text-[11px]">{mName}</span>
                   <span className="flex items-center gap-1.5 shrink-0">
+                    {isBase ? (
+                      <span
+                        className="px-1.5 py-0.5 rounded-full text-[9px] font-mono bg-amber-500/10 text-amber-700 border border-amber-500/25"
+                        title="Base/completion model — not instruction-tuned for chat"
+                      >
+                        Base
+                      </span>
+                    ) : (
+                      <span
+                        className="px-1.5 py-0.5 rounded-full text-[9px] font-mono bg-[var(--bg-elevated)] text-[var(--text-muted)] border border-[var(--border-subtle)]"
+                        title="Instruction-tuned chat model"
+                      >
+                        Chat
+                      </span>
+                    )}
+                    {supportsThinking && (
+                      <span
+                        className="px-1.5 py-0.5 rounded-full text-[9px] font-mono bg-[var(--accent-warm)]/10 text-[var(--accent-warm)] border border-[var(--accent-warm)]/25"
+                        title="Supports thinking / reasoning mode"
+                      >
+                        Think
+                      </span>
+                    )}
+                    {supportsVision && (
+                      <span
+                        className="px-1.5 py-0.5 rounded-full text-[9px] font-mono bg-sky-500/10 text-sky-700 border border-sky-500/25"
+                        title="Supports image inputs"
+                      >
+                        Vision
+                      </span>
+                    )}
                     {isResident && (
                       <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[9px] font-mono bg-emerald-500/10 text-emerald-700 border border-emerald-500/25">
                         <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
@@ -95,7 +138,8 @@ export function ModelDropdown({
                   </span>
                 </button>
               );
-            })
+            })}
+            </>
           ) : (
             <div className="px-3 py-2.5 text-xs text-[var(--text-muted)] flex flex-col gap-1.5">
               <span className="text-[var(--text-secondary)]">No local models detected</span>

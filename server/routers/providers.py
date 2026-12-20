@@ -8,6 +8,7 @@ from schemas.provider_schemas import ProviderStatus, ModelInfo, LoadModelRequest
 from services.auth import get_current_user, require_admin
 from services.orchestrator import orchestrator
 from services.providers import get_provider
+from services.model_state import model_state_tracker
 
 logger = logging.getLogger("kultura.routers.providers")
 router = APIRouter(prefix="/api/providers", tags=["providers"])
@@ -68,6 +69,49 @@ async def list_provider_models(
         return []
 
 
+@router.get("/{provider_name}/model-health")
+async def provider_model_health(
+    provider_name: str,
+    model: Optional[str] = None,
+    run_smoke: bool = True,
+    smoke_timeout_s: float = 8.0,
+    current_user: UserModel = Depends(get_current_user),
+):
+    """Run the 5-point health probe for a provider (and optional model)."""
+    from services.model_health import probe_model_health
+
+    try:
+        get_provider(provider_name)
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    target_model = model or (
+        orchestrator.active_model if orchestrator.active_provider == provider_name else None
+    )
+    return await probe_model_health(
+        provider_name,
+        target_model,
+        run_smoke=run_smoke,
+        smoke_timeout_s=max(1.0, min(float(smoke_timeout_s), 60.0)),
+    )
+
+
+@router.get("/{provider_name}/models/{model_name}/health")
+async def provider_specific_model_health(
+    provider_name: str,
+    model_name: str,
+    run_smoke: bool = True,
+    current_user: UserModel = Depends(get_current_user),
+):
+    """Run the 5-point health probe for a specific provider/model."""
+    from services.model_health import probe_model_health
+
+    try:
+        get_provider(provider_name)
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    return await probe_model_health(provider_name, model_name, run_smoke=run_smoke)
+
+
 @router.post("/unload")
 async def unload_all_models(current_user: UserModel = Depends(get_current_user)):
     """Explicit Eject / Unload VRAM: evicts all active models and stops GPU single-model containers."""
@@ -91,6 +135,7 @@ async def unload_provider(provider_name: str, current_user: UserModel = Depends(
         await p.unload()
         from services.vram_manager import vram_manager
         vram_manager.mark_unloaded(provider_name)
+        model_state_tracker.evict_provider(provider_name, f"Provider '{provider_name}' unloaded")
         if orchestrator.active_provider == provider_name:
             orchestrator.active_provider = None
             orchestrator.active_model = None

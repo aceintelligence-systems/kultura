@@ -51,7 +51,7 @@ export function useProviderSelector({
 
   const { setIsProviderOnline, setIsVramModelLoaded, registerEnsureReadyAction } =
     useInferenceSelection();
-  const health = useProviderHealth(setProviders, setVram);
+  const health = useProviderHealth(setProviders, setVram, selectedProvider, selectedModel);
   const providerRef = useRef<HTMLDivElement>(null);
   const modelRef = useRef<HTMLDivElement>(null);
   const initialSyncedRef = useRef(false);
@@ -107,6 +107,8 @@ export function useProviderSelector({
   // Fetch models list cleanly without modifying/evicting any resident VRAM models
   useEffect(() => {
     const controller = new AbortController();
+    setModels([]);
+    onModelsChange?.([]);
     fetchProviderModels(selectedProvider, controller.signal).then((mList) => {
       if (controller.signal.aborted) return;
       setModels(mList);
@@ -116,12 +118,23 @@ export function useProviderSelector({
         const stillExists = mList.some((m) => (m.name || m.id) === currentModel);
         if (!stillExists) {
           const activeM = mList.find((m) => m.is_active);
-          onSelectModel(activeM ? activeM.name || activeM.id : mList[0].name || mList[0].id);
+          const preferredChat = mList.find((m) => m.capabilities?.supports_chat !== false);
+          const fallback = activeM || preferredChat || mList[0];
+          onSelectModel(fallback.name || fallback.id);
         }
       }
     });
     return () => controller.abort();
   }, [selectedProvider, refreshKey, onSelectModel, onModelsChange]);
+
+  // Re-run the 5-point model readiness probe whenever the active provider/model changes
+  // or after a model load/unload settles. Background probes skip the smoke test so
+  // selecting an idle model never triggers a surprise load; the modal runs the full probe.
+  const { checkModelHealth } = health;
+  useEffect(() => {
+    if (!enabled || !selectedProvider) return;
+    void checkModelHealth(false);
+  }, [enabled, selectedProvider, selectedModel, refreshKey, checkModelHealth]);
 
   useEffect(() => {
     setIsModelReady(Boolean(selectedModel && selectedModel.trim().length > 0));
@@ -153,7 +166,8 @@ export function useProviderSelector({
     }
     setModels(mList);
     onModelsChange?.(mList);
-  }, [selectedProvider, onModelsChange]);
+    void checkModelHealth(false);
+  }, [selectedProvider, onModelsChange, checkModelHealth]);
 
   const lifecycle = useProviderLifecycle({
     providers,
@@ -195,6 +209,7 @@ export function useProviderSelector({
       setLoadingStep("loading_weights_to_vram");
       setLoadingMsg(`Checking VRAM headroom for ${targetModelName}...`);
       let ready = false;
+      let sawError = false;
       try {
         await loadModelStream(selectedProvider, targetModelName, (progress: LoadLifecycleProgress) => {
           setLoadingStep(progress.step);
@@ -209,18 +224,20 @@ export function useProviderSelector({
             setIsVramModelLoaded(true);
             setTimeout(() => { setLoadingStep(null); setLoadingMsg(null); }, 1500);
           } else if (progress.step === "error") {
-            setTimeout(() => { setLoadingStep(null); setLoadingMsg(null); }, 4500);
+            sawError = true;
+            setIsVramModelLoaded(false);
+            setTimeout(() => { setLoadingStep(null); setLoadingMsg(null); }, 5500);
           }
         });
-        if (!ready) setTimeout(() => { setLoadingStep(null); setLoadingMsg(null); }, 4500);
+        if (!ready && !sawError) setTimeout(() => { setLoadingStep(null); setLoadingMsg(null); }, 4500);
         await refreshAllState();
       } catch (err: unknown) {
         setLoadingStep("error");
         setLoadingMsg(err instanceof Error ? err.message : "Failed to load model");
-        setTimeout(() => { setLoadingStep(null); setLoadingMsg(null); }, 4500);
+        setTimeout(() => { setLoadingStep(null); setLoadingMsg(null); }, 5500);
         return false;
       }
-      return true;
+      return ready && !sawError;
     },
     [canLoadModels, selectedProvider, setIsModelReady, setIsVramModelLoaded, refreshAllState]
   );

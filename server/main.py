@@ -28,9 +28,11 @@ from routers import (
     sidecars_router,
     integrations_router,
     openai_compat_router,
+    model_state_router,
 )
 from services.orchestrator import orchestrator
 from services.joule_meter import joule_meter
+from services.model_state import model_state_tracker
 
 logging.basicConfig(
     level=logging.INFO,
@@ -44,6 +46,7 @@ async def lifespan(app: FastAPI):
     # Startup
     logger.info("Starting Kultura AI Inference Gateway...")
     await init_db()
+    await model_state_tracker.hydrate_from_db()
     from services.provider_manager import provider_manager
     provider_manager.schedule_reconciliation()
     orchestrator.start_idle_checker()
@@ -93,6 +96,7 @@ app.include_router(mcp_router)
 app.include_router(sidecars_router)
 app.include_router(integrations_router)
 app.include_router(openai_compat_router)
+app.include_router(model_state_router)
 
 
 
@@ -113,12 +117,26 @@ async def readyz():
 
         async with primary_engine.connect() as conn:
             await conn.execute(text("SELECT 1"))
-        return {
+        from services.model_health import check_active_chat_template
+
+        template_check = await check_active_chat_template()
+        payload = {
             "status": "ready",
             "database": "connected",
             "offline_mode": settings.KULTURA_OFFLINE,
             "environment": settings.ENVIRONMENT,
+            "chat_template": template_check,
         }
+        if template_check.get("status") == "base_model":
+            return JSONResponse(
+                status_code=503,
+                content={
+                    **payload,
+                    "status": "not_ready",
+                    "reason": "active_model_missing_chat_template",
+                },
+            )
+        return payload
     except Exception as e:
         from fastapi.responses import JSONResponse
         logger.error(f"Readiness check failed: {e}")

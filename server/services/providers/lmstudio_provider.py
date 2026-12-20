@@ -112,9 +112,14 @@ class LMStudioProvider(BaseProvider):
         base_url = await self._resolve_url()
         try:
             async with httpx.AsyncClient(timeout=30.0) as client:
-                await client.post(f"{base_url}/api/v0/models/load", json={"model": model})
-        except Exception:
-            pass
+                resp = await client.post(f"{base_url}/api/v0/models/load", json={"model": model})
+                if resp.status_code >= 400:
+                    err_text = resp.text[:200] if resp.text else f"HTTP {resp.status_code}"
+                    yield {"step": "error", "message": f"LM Studio failed to load {model}: {err_text}"}
+                    return
+        except Exception as e:
+            yield {"step": "error", "message": f"LM Studio load error for {model}: {e}"}
+            return
 
         yield {"step": "ready", "message": f"LM Studio model {model} ready"}
 
