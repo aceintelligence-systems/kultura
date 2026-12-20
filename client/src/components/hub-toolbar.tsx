@@ -16,6 +16,8 @@ interface HubToolbarProps {
   onChangeViewMode: (m: "grid" | "list") => void;
   selectedCategory: string;
   onSelectCategory: (c: string) => void;
+  totalVramGb?: number;
+  hwLoading?: boolean;
 }
 
 export function HubToolbar({
@@ -30,6 +32,8 @@ export function HubToolbar({
   onChangeViewMode,
   selectedCategory,
   onSelectCategory,
+  totalVramGb = 0,
+  hwLoading = false,
 }: HubToolbarProps) {
   return (
     <div className="px-6 py-3.5 border-b border-[var(--border-subtle)] bg-[var(--bg-shell)] flex flex-col gap-3 flex-shrink-0">
@@ -75,7 +79,15 @@ export function HubToolbar({
                   }`}
                 >
                   {Icon && <Icon className="w-3 h-3" />}
-                  <span>{chip.label}</span>
+                  <span>
+                    {chip.id === "fits_vram"
+                      ? hwLoading
+                        ? "Detecting…"
+                        : totalVramGb > 0
+                          ? `Fits my VRAM (${totalVramGb.toFixed(0)}GB)`
+                          : "Fits my VRAM (CPU)"
+                      : chip.label}
+                  </span>
                 </button>
               );
             })}

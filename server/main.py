@@ -96,7 +96,9 @@ app.include_router(mcp_router)
 app.include_router(sidecars_router)
 app.include_router(integrations_router)
 app.include_router(openai_compat_router)
+from routers.hardware import router as hardware_router
 app.include_router(model_state_router)
+app.include_router(hardware_router)
 
 
 

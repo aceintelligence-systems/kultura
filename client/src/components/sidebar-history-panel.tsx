@@ -1,7 +1,16 @@
 "use client";
 
-import React from "react";
+import React, { useState } from "react";
 import type { ChatSession } from "@/types/chat";
+
+function IcoSearch() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
+      <circle cx="11" cy="11" r="7" />
+      <line x1="21" y1="21" x2="16.65" y2="16.65" />
+    </svg>
+  );
+}
 
 function IcoPlus() {
   return (
@@ -53,6 +62,16 @@ export function SidebarHistoryPanel({
   onDeleteSession,
   onDragStart,
 }: SidebarHistoryPanelProps) {
+  const [searchQuery, setSearchQuery] = useState("");
+  const q = searchQuery.trim().toLowerCase();
+  const filteredSessions = q
+    ? sessions.filter(
+        (s) =>
+          s.title.toLowerCase().includes(q) ||
+          (s.preview && s.preview.toLowerCase().includes(q))
+      )
+    : sessions;
+
   return (
     <div className="relative flex h-full flex-shrink-0" style={{ width: panelWidth }}>
       <div
@@ -81,11 +100,49 @@ export function SidebarHistoryPanel({
           <IcoPlus /> New Chat
         </button>
 
+        <div
+          className="px-3 py-2 flex-shrink-0 border-b"
+          style={{ borderColor: "var(--border-subtle)" }}
+        >
+          <div
+            className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg border text-xs"
+            style={{
+              backgroundColor: "var(--bg-surface)",
+              borderColor: "var(--border-subtle)",
+              color: "var(--text-primary)",
+            }}
+          >
+            <span className="text-[var(--text-muted)] shrink-0">
+              <IcoSearch />
+            </span>
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search chats..."
+              aria-label="Search chats"
+              className="w-full bg-transparent outline-none text-xs placeholder:text-[var(--text-muted)]"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery("")}
+                aria-label="Clear search"
+                className="text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer shrink-0"
+              >
+                <IcoClose />
+              </button>
+            )}
+          </div>
+        </div>
+
         <div className="flex-1 overflow-y-auto py-1.5">
-          {sessions.length === 0 && (
-            <p className="px-4 py-4 text-xs text-[var(--text-muted)]">No chats yet.</p>
+          {filteredSessions.length === 0 && (
+            <p className="px-4 py-4 text-xs text-[var(--text-muted)]">
+              {q ? "No matching chats." : "No chats yet."}
+            </p>
           )}
-          {sessions.map((s) => {
+          {filteredSessions.map((s) => {
             const isActive = s.id === activeSessionId;
             return (
               <div

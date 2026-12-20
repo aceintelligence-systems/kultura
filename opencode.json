@@ -1,0 +1,16 @@
+{
+  "plugin": [
+    "@tuanhung303/opencode-acp@latest",
+    "opencode-anti-loop"
+  ],
+  "mcp": {
+    "semantic-cache": {
+      "type": "local",
+      "command": [
+        "uvx",
+        "semantic-cache-mcp"
+      ],
+      "enabled": true
+    }
+  }
+}

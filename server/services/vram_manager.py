@@ -19,39 +19,25 @@ SINGLE_MODEL_ENGINES = {"llamacpp", "koboldcpp"}
 
 
 def get_live_vram_metrics() -> Dict[str, Any]:
-    """Query live GPU memory + hardware name via NVML first, falling back to nvidia-smi."""
-    try:
-        try:
-            import nvidia_ml_py as pynvml
-        except ImportError:
-            import warnings
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore", category=FutureWarning)
-                import pynvml
+    """Query live GPU memory + hardware name from the authoritative HardwareDetector."""
+    from services.hardware_detector import get_hardware_profile
 
-        pynvml.nvmlInit()
-        handle = pynvml.nvmlDeviceGetHandleByIndex(0)
-        info = pynvml.nvmlDeviceGetMemoryInfo(handle)
-        total_mb = round(info.total / (1024 * 1024), 1)
-        used_mb = round(info.used / (1024 * 1024), 1)
-        free_mb = round(info.free / (1024 * 1024), 1)
+    hw = get_hardware_profile()
+    gpus = hw.get("gpus") or []
+    if gpus:
+        g0 = gpus[0]
+        total_mb = float(g0.get("total_mb") or 0.0)
+        used_mb = float(g0.get("used_mb") or 0.0)
+        free_mb = float(g0.get("free_mb") or 0.0)
         pct = round((used_mb / total_mb) * 100, 1) if total_mb > 0 else 0.0
-        try:
-            raw_name = pynvml.nvmlDeviceGetName(handle)
-            gpu_name = raw_name.decode("utf-8", errors="ignore") if isinstance(raw_name, bytes) else str(raw_name)
-        except Exception:
-            gpu_name = None
-        if not gpu_name:
-            gpu_name = docker_manager.get_vram_usage().get("gpu_name")
         return {
             "total_mb": total_mb,
             "used_mb": used_mb,
             "free_mb": free_mb,
             "utilization_pct": pct,
-            "gpu_name": gpu_name,
+            "gpu_name": g0.get("name"),
         }
-    except Exception:
-        return docker_manager.get_vram_usage()
+    return docker_manager.get_vram_usage()
 
 
 def get_gpu_processes() -> List[Dict[str, Any]]:
