@@ -10,6 +10,7 @@ from models.db_models import (
     OverheadPoolModel,
     KnowledgeDocumentModel,
     KnowledgeChunkModel,
+    ModelStateModel,
 )
 
 __all__ = [
@@ -24,6 +25,7 @@ __all__ = [
     "OverheadPoolModel",
     "KnowledgeDocumentModel",
     "KnowledgeChunkModel",
+    "ModelStateModel",
 ]
 
 

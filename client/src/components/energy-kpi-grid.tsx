@@ -25,13 +25,13 @@ export function EnergyKpiGrid({ summary, overhead }: EnergyKpiGridProps) {
 
       <div className="p-4 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)]">
         <span className="editorial-eyebrow flex items-center gap-1.5">
-          <DollarSign className="w-3.5 h-3.5 text-emerald-500" /> Electricity Cost
+          <DollarSign className="w-3.5 h-3.5 text-emerald-500" /> Electricity Cost (Local GPU)
         </span>
         <div className="text-2xl font-mono text-emerald-500 mt-2">
           ${summary ? summary.total_cost.toFixed(6) : "0.000000"}
         </div>
         <p className="text-[11px] text-[var(--text-muted)] font-mono mt-1">
-          Tariff: ${overhead?.tariff_per_kwh ?? 0.15}/kWh
+          Tariff: ${overhead?.tariff_per_kwh ?? 0.15}/kWh · no API fees
         </p>
       </div>
 

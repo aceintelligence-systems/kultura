@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { usePathname } from "next/navigation";
 import type { ModelInfo } from "@/types/provider";
 import { SidebarRail } from "@/components/sidebar-rail";
@@ -104,6 +104,15 @@ export function WorkspaceShell(props: WorkspaceShellProps) {
     (m) => m.name === selectedModel || m.id === selectedModel
   );
   const supportsVision = activeModelInfo?.supports_vision !== false;
+  const lastAssistant = useMemo(() => {
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const m = messages[i];
+      if (m.role === "assistant" && m.model) {
+        return { provider: m.provider, model: m.model };
+      }
+    }
+    return null;
+  }, [messages]);
   const sharedComposerProps = {
     onSend, onStop, onAddFile, onRemoveFile, attachments,
     disabled: !selectedModel, isGenerating, isModelReady: true,
@@ -136,6 +145,7 @@ export function WorkspaceShell(props: WorkspaceShellProps) {
             onOpenHub={onOpenHub}
             refreshKey={modelRefreshKey}
             isGenerating={isGenerating}
+            lastAssistant={lastAssistant}
             enabled={isChatRoute}
           />
         )}

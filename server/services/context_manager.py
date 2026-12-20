@@ -4,6 +4,11 @@ from typing import Any, Dict, List, Optional
 
 logger = logging.getLogger("kultura.services.context_manager")
 
+DEFAULT_ASSISTANT_SYSTEM_PROMPT = (
+    "You are Kultura, a helpful, direct, and concise local AI assistant. "
+    "Answer the user's request clearly without unnecessary filler."
+)
+
 
 def strip_thinking_tags(text: str) -> str:
     """
@@ -212,6 +217,10 @@ def prepare_cross_model_context(
         system_parts.append(system_prompt.strip())
     elif enable_thinking:
         system_parts.append("You are Kultura, a high-precision reasoning AI.")
+    else:
+        # Normalize the default assistant persona across heterogeneous local models
+        # so switching engines does not silently change tone or verbosity.
+        system_parts.append(DEFAULT_ASSISTANT_SYSTEM_PROMPT)
 
     if enable_thinking:
         system_parts.append(COGNITIVE_REASONING_PROTOCOL)

@@ -24,9 +24,12 @@ export function EnergyLedgerTables({
     <>
       {modelStats.length > 0 && (
         <div className="p-5 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)]">
-          <h2 className="text-sm font-medium text-[var(--text-primary)] mb-3 flex items-center gap-2">
-            <DollarSign className="w-4 h-4 text-emerald-500" /> Measured Cost per 1M Tokens per Model
+          <h2 className="text-sm font-medium text-[var(--text-primary)] mb-1 flex items-center gap-2">
+            <DollarSign className="w-4 h-4 text-emerald-500" /> Electricity Cost per 1M Tokens per Model
           </h2>
+          <p className="text-[11px] text-[var(--text-muted)] mb-3">
+            Local hardware energy estimate — no per-token API fees are incurred.
+          </p>
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs font-mono">
               <thead>
@@ -36,8 +39,8 @@ export function EnergyLedgerTables({
                   <th className="pb-2.5 font-medium text-right">Requests</th>
                   <th className="pb-2.5 font-medium text-right">Tokens</th>
                   <th className="pb-2.5 font-medium text-right">Energy (J)</th>
-                  <th className="pb-2.5 font-medium text-right">Cost ($)</th>
-                  <th className="pb-2.5 font-medium text-right">Cost / 1M Tokens</th>
+                  <th className="pb-2.5 font-medium text-right">Electricity ($)</th>
+                  <th className="pb-2.5 font-medium text-right">Electricity / 1M Tokens</th>
                   <th className="pb-2.5 font-medium text-right">Joules / Token</th>
                 </tr>
               </thead>
@@ -93,7 +96,7 @@ export function EnergyLedgerTables({
                 <th className="pb-2.5 font-medium text-right">Tokens</th>
                 <th className="pb-2.5 font-medium text-right">Duration</th>
                 <th className="pb-2.5 font-medium text-right">Energy</th>
-                <th className="pb-2.5 font-medium text-right">Cost</th>
+                <th className="pb-2.5 font-medium text-right">Electricity</th>
                 <th className="pb-2.5 font-medium text-center">Method</th>
                 <th className="pb-2.5 font-medium text-right">Timestamp</th>
               </tr>

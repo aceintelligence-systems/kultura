@@ -196,6 +196,23 @@ class KnowledgeDocumentModel(Base):
     chunks = relationship("KnowledgeChunkModel", back_populates="document", cascade="all, delete-orphan")
 
 
+class ModelStateModel(Base):
+    """Persisted lifecycle state snapshot for each (provider, model)."""
+    __tablename__ = "model_states"
+
+    provider = Column(String(64), primary_key=True)
+    model = Column(String(256), primary_key=True)
+    state = Column(String(32), nullable=False, default="ABSENT")
+    progress = Column(Integer, nullable=False, default=0)
+    message = Column(Text, nullable=True)
+    error = Column(Text, nullable=True)
+    loaded_at = Column(DateTime, nullable=True)
+    load_time_ms = Column(Float, nullable=True)
+    vram_bytes = Column(Integer, nullable=True)
+    warmup_tokens = Column(Integer, nullable=True)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
+
+
 class KnowledgeChunkModel(Base):
     """Embedded text chunk belonging to a KnowledgeDocumentModel."""
     __tablename__ = "knowledge_chunks"

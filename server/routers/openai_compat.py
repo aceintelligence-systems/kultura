@@ -6,8 +6,10 @@ developer/tool roles, reasoning_effort, and max_completion_tokens) backed by
 Kultura's Zero-Waste VRAM Orchestrator, NVML Joule Meter, and RBAC/API-key budgets.
 """
 
+import asyncio
 import json
 import logging
+import re
 import time
 import uuid
 from typing import Any, AsyncGenerator, Dict, List, Optional, Tuple
@@ -25,27 +27,186 @@ from services.economics import enforce_api_key_budget
 from services.inference_router import preflight_check_provider, translate_inference_error
 from services.joule_meter import joule_meter
 from services.mcp_service import mcp_service
+from services.oom_fallback import QUANT_LADDER
 from services.orchestrator import orchestrator
 from services.providers import get_all_providers, get_provider
+from services.slot_manager import slot_manager
 from services.stream_normalizer import StreamNormalizer, build_provider_payload, estimate_prompt_tokens
 from services.tool_loop import MAX_TOOL_ROUNDS, execute_tool_calls_safely, mcp_tools_to_openai_tools
 
 logger = logging.getLogger("kultura.routers.openai_compat")
 router = APIRouter(prefix="/v1", tags=["openai-compatible"])
 
+_CHAT_VARIANT_MARKERS = ("instruct", "-it", "_it", "-chat", "_chat", ".instruct", ":instruct", ":chat", ":it")
+_BASE_SUFFIX_RE = re.compile(r"(?:[-_.:](?:base|pt|pretrain|pretrained))+$", re.IGNORECASE)
+_VARIANT_STRIP_RE = re.compile(
+    r"(?:[-_.:](?:instruct|chat|it|base|pt))+(?=(?:[-_.:]|$))", re.IGNORECASE
+)
+_QUANT_TOKEN_RE = re.compile(r"(?i)(?:^|[-_.])((?:iq|q)\d(?:_[a-z0-9]+)*|f16|bf16)(?=$|[-_.])")
+_QUANT_STRIP_RE = re.compile(r"(?i)(?:^|[-_.])(?:iq|q)\d(?:_[a-z0-9]+)*(?=$|[-_.])|(?:^|[-_.])(?:f16|bf16)(?=$|[-_.])")
 
-async def resolve_provider_for_request(explicit_provider: Optional[str], model_id: str) -> Tuple[str, Any, Optional[Any]]:
+
+def _model_ids(model: Any) -> List[str]:
+    return [str(v) for v in (getattr(model, "id", None), getattr(model, "name", None)) if v]
+
+
+def _is_base_like_model(model: Any) -> bool:
+    if getattr(model, "is_base_model", None) is True:
+        return True
+    if getattr(model, "has_chat_template", None) is False:
+        return True
+    for mid in _model_ids(model):
+        low = mid.lower()
+        if any(tok in low for tok in ("-base", "_base", ".base", "-pt", "_pt")):
+            return True
+    return False
+
+
+def _is_chat_variant_name(model: Any) -> bool:
+    for mid in _model_ids(model):
+        low = mid.lower()
+        if any(marker in low for marker in _CHAT_VARIANT_MARKERS):
+            return True
+    return False
+
+
+def _normalize_model_stem(model_id: str) -> str:
+    low = (model_id or "").strip().lower()
+    # Drop a leading "kultura:" / "ollama:" style namespace if present
+    if low.startswith("kultura:"):
+        low = low.split(":", 1)[1]
+    low = _BASE_SUFFIX_RE.sub("", low)
+    low = _VARIANT_STRIP_RE.sub("", low)
+    low = _QUANT_STRIP_RE.sub("", low)
+    return low.strip(" -_.")
+
+
+def _match_exact_model(models: List[Any], model_id: str) -> Optional[Any]:
+    for m in models:
+        if getattr(m, "name", None) == model_id or getattr(m, "id", None) == model_id:
+            return m
+    lowered = (model_id or "").lower()
+    for m in models:
+        if any(mid.lower() == lowered for mid in _model_ids(m)):
+            return m
+    return None
+
+
+def _find_chat_variant(models: List[Any], model_id: str, exact: Optional[Any] = None) -> Optional[Any]:
+    """Find the best chat/instruct variant for a base completion model id."""
+    requested_norm = _normalize_model_stem(model_id)
+    requested_low = (model_id or "").lower()
+    req_quant_match = _QUANT_TOKEN_RE.search(requested_low)
+    req_quant = req_quant_match.group(1).lower() if req_quant_match else None
+
+    scored: List[Tuple[int, Any]] = []
+    for candidate in models:
+        if candidate is exact:
+            continue
+        if _is_base_like_model(candidate):
+            continue
+        ids = [mid for mid in _model_ids(candidate)]
+        if not ids:
+            continue
+        best_score = -1
+        for mid in ids:
+            low = mid.lower()
+            stem_norm = _normalize_model_stem(mid)
+            marker_hit = _is_chat_variant_name(candidate)
+            # Candidate must either share the normalized base stem, or extend the
+            # requested id with an instruct/chat marker at a token boundary.
+            shares_stem = bool(requested_norm) and (
+                stem_norm == requested_norm
+                or stem_norm.startswith(requested_norm + "-")
+                or stem_norm.startswith(requested_norm + "_")
+                or stem_norm.startswith(requested_norm + ".")
+                or stem_norm.startswith(requested_norm + ":")
+            )
+            extends_requested = bool(requested_low) and any(
+                low == requested_low + sep + marker or low.startswith(requested_low + sep + marker + sep)
+                or low.startswith(requested_low + sep + marker + ".")
+                for sep in ("-", "_", ".", ":", " ")
+                for marker in ("instruct", "chat", "it")
+            )
+            if not (shares_stem or extends_requested):
+                continue
+            score = 0
+            if shares_stem:
+                score += 40
+            if extends_requested:
+                score += 50
+            if marker_hit:
+                score += 20
+            cand_q = _QUANT_TOKEN_RE.search(low)
+            cand_quant = cand_q.group(1).lower() if cand_q else None
+            if req_quant and cand_quant == req_quant:
+                score += 30
+            elif cand_quant in QUANT_LADDER:
+                # Deterministic quality tie-breaker: prefer higher-fidelity quants.
+                score += max(0, len(QUANT_LADDER) - QUANT_LADDER.index(cand_quant)) // 2
+            if getattr(candidate, "is_active", False):
+                score += 1
+            best_score = max(best_score, score)
+        if best_score >= 0:
+            scored.append((best_score, candidate))
+
+    if not scored:
+        return None
+    scored.sort(key=lambda item: item[0], reverse=True)
+    return scored[0][1]
+
+
+def _resolve_model_for_chat(models: List[Any], model_id: str, prefer_chat: bool) -> Optional[Any]:
+    exact = _match_exact_model(models, model_id)
+    if exact is not None:
+        if prefer_chat and _is_base_like_model(exact):
+            variant = _find_chat_variant(models, model_id, exact=exact)
+            if variant is not None:
+                logger.info(
+                    f"Auto-selected chat variant '{variant.name or variant.id}' for base model '{model_id}'"
+                )
+                return variant
+        return exact
+
+    if not prefer_chat:
+        return None
+
+    # Requested alias not present verbatim: try a chat/instruct variant whose
+    # normalized stem matches (e.g. base filename requested, instruct present).
+    variant = _find_chat_variant(models, model_id)
+    if variant is not None:
+        logger.info(
+            f"Auto-resolved missing model '{model_id}' to chat variant '{variant.name or variant.id}'"
+        )
+        return variant
+    return None
+
+
+async def resolve_provider_for_request(
+    explicit_provider: Optional[str],
+    model_id: str,
+    *,
+    enable_thinking: Optional[bool] = None,
+    reasoning_effort: Optional[str] = None,
+    prefer_chat: bool = True,
+) -> Tuple[str, Any, Optional[Any]]:
     """
     Resolve target provider adapter for an OpenAI-style request where `provider`
     may be omitted. Prefers the currently active VRAM provider if it owns `model_id`,
     then running/available providers owning `model_id`, falling back to `ollama`.
+
+    Base/completion models are automatically upgraded to a same-provider
+    instruct/chat variant when one exists (e.g. `qwen2.5-0.5b` ->
+    `qwen2.5-0.5b-instruct`), preventing "base model selected in chat" warnings.
+    `enable_thinking` / `reasoning_effort` are accepted for capability-aware
+    resolution and kept for forward compatibility with thinking-variant catalogs.
     """
     if explicit_provider:
         prov = get_provider(explicit_provider)
         matched = None
         try:
             models = await prov.list_models()
-            matched = next((m for m in models if m.name == model_id or m.id == model_id), None)
+            matched = _resolve_model_for_chat(list(models), model_id, prefer_chat)
         except Exception:
             pass
         return explicit_provider, prov, matched
@@ -59,8 +220,8 @@ async def resolve_provider_for_request(explicit_provider: Optional[str], model_i
     for pname in ordered_names:
         prov = all_provs[pname]
         try:
-            models = await prov.list_models()
-            matched = next((m for m in models if m.name == model_id or m.id == model_id), None)
+            models = list(await prov.list_models())
+            matched = _resolve_model_for_chat(models, model_id, prefer_chat)
             if matched is not None:
                 return pname, prov, matched
         except Exception:
@@ -113,6 +274,17 @@ async def openai_list_models(current_user: UserModel = Depends(get_current_user)
                 if not mid or mid in seen:
                     continue
                 seen.add(mid)
+                caps = resolve_model_capabilities(
+                    model_id=mid,
+                    provider=pname,
+                    parameter_size=getattr(m, "parameter_size", None),
+                    architecture=getattr(m, "architecture", None),
+                    context_length=getattr(m, "context_length", None),
+                    active_context_length=getattr(m, "active_context_length", None),
+                    supports_vision=getattr(m, "supports_vision", None),
+                    has_chat_template=getattr(m, "has_chat_template", None),
+                    is_base_model=getattr(m, "is_base_model", None),
+                )
                 data.append({
                     "id": mid,
                     "object": "model",
@@ -120,6 +292,8 @@ async def openai_list_models(current_user: UserModel = Depends(get_current_user)
                     "owned_by": f"kultura:{pname}",
                     "provider": pname,
                     "active": bool(m.is_active),
+                    "is_base_model": caps.tier == "base_completion",
+                    "capabilities": caps.to_dict(),
                 })
         except Exception:
             continue
@@ -132,12 +306,26 @@ async def openai_retrieve_model(model_id: str, current_user: UserModel = Depends
     pname, _prov, matched = await resolve_provider_for_request(None, model_id)
     if not matched:
         raise HTTPException(status_code=404, detail=f"Model '{model_id}' not found")
+    resolved_id = matched.id or matched.name
+    caps = resolve_model_capabilities(
+        model_id=resolved_id,
+        provider=pname,
+        parameter_size=getattr(matched, "parameter_size", None),
+        architecture=getattr(matched, "architecture", None),
+        context_length=getattr(matched, "context_length", None),
+        active_context_length=getattr(matched, "active_context_length", None),
+        supports_vision=getattr(matched, "supports_vision", None),
+        has_chat_template=getattr(matched, "has_chat_template", None),
+        is_base_model=getattr(matched, "is_base_model", None),
+    )
     return {
-        "id": matched.id or matched.name,
+        "id": resolved_id,
         "object": "model",
         "created": int(time.time()),
         "owned_by": f"kultura:{pname}",
         "provider": pname,
+        "is_base_model": caps.tier == "base_completion",
+        "capabilities": caps.to_dict(),
     }
 
 
@@ -230,10 +418,21 @@ async def openai_chat_completions(
 
     try:
         provider_name, provider, matched_model = await resolve_provider_for_request(
-            request.provider, request.model
+            request.provider,
+            request.model,
+            enable_thinking=request.enable_thinking,
+            reasoning_effort=request.reasoning_effort,
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
+
+    if matched_model is not None:
+        resolved_model_id = getattr(matched_model, "name", None) or getattr(matched_model, "id", None)
+        if resolved_model_id and resolved_model_id != request.model:
+            logger.info(
+                f"Auto-resolved requested model '{request.model}' -> '{resolved_model_id}' on {provider_name}"
+            )
+            request.model = resolved_model_id
 
     orchestrator.touch()
 
@@ -316,6 +515,7 @@ async def openai_chat_completions(
         joule_meter.touch_request_start()
         trace_err: Optional[str] = None
         final_norm = StreamNormalizer(provider=provider_name, model=request.model)
+        slot_lease = await slot_manager.acquire(provider_name, request.model)
         try:
             for round_idx in range(MAX_TOOL_ROUNDS + 1):
                 payload = _build_payload(working_messages)
@@ -349,6 +549,7 @@ async def openai_chat_completions(
             trace_err = translate_inference_error(exc, provider_name, provider)
             raise HTTPException(status_code=502, detail=trace_err)
         finally:
+            await slot_manager.release(slot_lease)
             req_end = time.time()
             joule_meter.touch_request_end()
             await _record_openai_telemetry(
@@ -403,8 +604,11 @@ async def openai_chat_completions(
         trace_err: Optional[str] = None
         final_norm = StreamNormalizer(provider=provider_name, model=request.model)
         sent_role = False
+        slot_lease = None
+        current_stream = None
 
         try:
+            slot_lease = await slot_manager.acquire(provider_name, request.model)
             for round_idx in range(MAX_TOOL_ROUNDS + 1):
                 payload = _build_payload(working_messages)
                 norm = StreamNormalizer(
@@ -415,7 +619,8 @@ async def openai_chat_completions(
                 norm.prompt_tokens = estimate_prompt_tokens(payload)
                 budget_hit = False
 
-                async for evt, data_json, _m in norm.normalize_stream(provider.chat_completion_stream(payload)):
+                current_stream = provider.chat_completion_stream(payload)
+                async for evt, data_json, _m in norm.normalize_stream(current_stream):
                     orchestrator.touch()
                     if evt == "think_budget_reached":
                         budget_hit = True
@@ -459,7 +664,8 @@ async def openai_chat_completions(
                     norm2.full_thinking = list(norm.full_thinking)
                     norm2.thinking_tokens = norm.thinking_tokens
                     norm2.prompt_tokens = norm.prompt_tokens
-                    async for evt2, data_json2, _m2 in norm2.normalize_stream(provider.chat_completion_stream(cont_payload)):
+                    current_stream = provider.chat_completion_stream(cont_payload)
+                    async for evt2, data_json2, _m2 in norm2.normalize_stream(current_stream):
                         orchestrator.touch()
                         if evt2 == "content":
                             p2 = json.loads(data_json2)
@@ -491,11 +697,21 @@ async def openai_chat_completions(
                 yield f"data: {json.dumps({'id': completion_id, 'object': 'chat.completion.chunk', 'created': created_ts, 'model': request.model, 'choices': [], 'usage': {'prompt_tokens': m['prompt_tokens'], 'completion_tokens': m['completion_tokens'] + m['thinking_tokens'], 'total_tokens': m['total_tokens']}})}\n\n"
 
             yield "data: [DONE]\n\n"
+        except (asyncio.CancelledError, GeneratorExit):
+            raise
         except Exception as exc:
             trace_err = translate_inference_error(exc, provider_name, provider)
             yield f"data: {json.dumps({'error': {'message': trace_err, 'type': 'server_error'}})}\n\n"
             yield "data: [DONE]\n\n"
         finally:
+            if current_stream is not None and hasattr(current_stream, "aclose"):
+                try:
+                    await current_stream.aclose()
+                except Exception:
+                    pass
+            if slot_lease is not None:
+                await slot_manager.release(slot_lease)
+                slot_lease = None
             req_end = time.time()
             joule_meter.touch_request_end()
             await _record_openai_telemetry(

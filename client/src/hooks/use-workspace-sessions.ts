@@ -32,6 +32,13 @@ export function useWorkspaceSessions(user: User | null) {
     sessionId: activeSessionId,
     selectedProvider,
     selectedModel,
+    onModelResolved: useCallback(
+      ({ provider, model }: { provider?: string; model?: string }) => {
+        if (provider && provider !== selectedProvider) setSelectedProvider(provider);
+        if (model && model !== selectedModel) setSelectedModel(model);
+      },
+      [selectedProvider, selectedModel, setSelectedProvider, setSelectedModel]
+    ),
     onSessionCreated: (newId: string) => {
       setActiveSessionId(newId);
       loadRemoteSessions();

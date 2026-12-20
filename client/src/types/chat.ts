@@ -92,6 +92,7 @@ export interface Message {
   idlePowerW?: number;
   model?: string;
   provider?: string;
+  routingNotice?: string;
   createdAt?: string;
 }
 

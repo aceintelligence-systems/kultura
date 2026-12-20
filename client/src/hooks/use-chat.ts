@@ -27,6 +27,7 @@ interface UseChatOptions {
   selectedProvider?: string;
   selectedModel?: string;
   onSessionCreated?: (newSessionId: string) => void;
+  onModelResolved?: (info: { provider?: string; model?: string; fromModel?: string }) => void;
 }
 
 export function useChat({
@@ -36,6 +37,7 @@ export function useChat({
   selectedProvider = "ollama",
   selectedModel = "qwen3.5:4b",
   onSessionCreated,
+  onModelResolved,
 }: UseChatOptions = {}) {
   const [messages, setMessages] = useState<Message[]>(initialMessages);
   const [attachments, setAttachments] = useState<FileAttachment[]>([]);
@@ -375,7 +377,37 @@ export function useChat({
             try {
               const parsed = JSON.parse(dataStr);
               if (eventType === "status") {
-                if (parsed.stage === "searching" || parsed.phase === "searching_web") {
+                if (parsed.stage === "model_switch") {
+                  const switchedTo =
+                    parsed.model_switched_to || parsed.model || undefined;
+                  const fromModel = parsed.from_model || undefined;
+                  const routedNotice =
+                    parsed.message ||
+                    (parsed.auto_resolved
+                      ? `Auto-routed ${fromModel || "requested model"} → ${switchedTo || "instruct variant"}`
+                      : fromModel && switchedTo && fromModel !== switchedTo
+                        ? `Switched from ${fromModel} to ${switchedTo}`
+                        : undefined);
+                  updateMessages((prev) =>
+                    prev.map((m) =>
+                      m.id === activeAssistantId
+                        ? {
+                            ...m,
+                            provider: parsed.provider || m.provider,
+                            model: switchedTo || m.model,
+                            routingNotice: routedNotice ?? m.routingNotice,
+                          }
+                        : m
+                    )
+                  );
+                  if (switchedTo) {
+                    onModelResolved?.({
+                      provider: parsed.provider || undefined,
+                      model: switchedTo,
+                      fromModel,
+                    });
+                  }
+                } else if (parsed.stage === "searching" || parsed.phase === "searching_web") {
                   updateMessages((prev) =>
                     prev.map((m) =>
                       m.id === activeAssistantId
@@ -649,7 +681,7 @@ export function useChat({
         );
       }
     },
-    [selectedProvider, selectedModel, sessionId, settings, updateMessages, onSessionCreated]
+    [selectedProvider, selectedModel, sessionId, settings, updateMessages, onSessionCreated, onModelResolved]
   );
 
   const _createAssistantStub = useCallback(

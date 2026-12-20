@@ -92,3 +92,22 @@ export interface ComprehensiveHealthStatus {
   vram: VramStatus;
   providers: ProviderStatus[];
 }
+
+export interface ModelHealthCheck {
+  id: string;
+  label: string;
+  passed: boolean;
+  skipped?: boolean;
+  detail: string;
+}
+
+export interface ModelHealthReport {
+  provider: string;
+  model: string;
+  healthy: boolean;
+  score: string;
+  passed: number;
+  total: number;
+  checks: ModelHealthCheck[];
+  checked_at: number;
+}

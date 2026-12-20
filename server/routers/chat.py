@@ -1,3 +1,4 @@
+import asyncio
 import json
 import logging
 import time
@@ -33,6 +34,8 @@ from services.joule_meter import joule_meter
 from services.mcp_service import mcp_service
 from services.orchestrator import orchestrator
 from services.providers import get_provider
+from services.slot_manager import acquire_with_updates, slot_manager
+from services.model_state import ModelState, model_state_tracker
 from services.stream_normalizer import StreamNormalizer, build_provider_payload, estimate_prompt_tokens
 from services.tool_loop import MAX_TOOL_ROUNDS, execute_tool_calls_safely, mcp_tools_to_openai_tools, parse_tool_arguments
 from config import settings
@@ -70,10 +73,23 @@ async def chat_completions(
     """
     try:
         provider_name, provider, matched_model = await resolve_provider_for_request(
-            request.provider, request.model
+            request.provider,
+            request.model,
+            enable_thinking=request.enable_thinking,
+            reasoning_effort=request.reasoning_effort,
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
+
+    auto_resolved_from: Optional[str] = None
+    if matched_model is not None:
+        resolved_model_id = getattr(matched_model, "name", None) or getattr(matched_model, "id", None)
+        if resolved_model_id and resolved_model_id != request.model:
+            logger.info(
+                f"Auto-resolved requested model '{request.model}' -> '{resolved_model_id}' on {provider_name}"
+            )
+            auto_resolved_from = request.model
+            request.model = resolved_model_id
 
     orchestrator.touch()
 
@@ -249,7 +265,8 @@ async def chat_completions(
                 )
 
     model_switched = bool(
-        (prev_model and prev_model != request.model)
+        auto_resolved_from
+        or (prev_model and prev_model != request.model)
         or (prev_provider and prev_provider != provider_name)
     )
 
@@ -373,6 +390,8 @@ async def chat_completions(
         trace_error: Optional[str] = None
         preflight_failed = False
         think_capped = False
+        slot_lease = None
+        current_raw_stream = None
         req_start_time = time.time()
         joule_meter.touch_request_start()
         cum_thinking_tokens = 0
@@ -382,7 +401,7 @@ async def chat_completions(
 
         try:
             if model_switched:
-                yield f"event: status\ndata: {json.dumps({'status': 'generating', 'stage': 'model_switch', 'model_switched_to': request.model, 'from_model': prev_model})}\n\n"
+                yield f"event: status\ndata: {json.dumps({'status': 'generating', 'stage': 'model_switch', 'model_switched_to': request.model, 'from_model': auto_resolved_from or prev_model, 'provider': provider_name, 'auto_resolved': bool(auto_resolved_from), 'message': f'Auto-switched {auto_resolved_from} to {request.model} (chat/instruct variant)' if auto_resolved_from else f'Switched to {request.model}'})}\n\n"
 
             if search_triggered:
                 yield f"event: status\ndata: {json.dumps({'status': 'generating', 'stage': 'searching', 'phase': 'searching_web', 'kb_matches': len(rag_matches), 'web_matches': len(web_sources), 'message': 'Searching the web...'})}\n\n"
@@ -403,6 +422,16 @@ async def chat_completions(
                 preflight_failed = True
                 yield f"event: error\ndata: {json.dumps({'error': preflight_err})}\n\n"
                 return
+
+            # Queue / backpressure: ensure only N concurrent inference streams per provider.
+            # Waiting clients receive live queue-position status events (e.g. "3rd in queue").
+            async for _slot_kind, _slot_payload in acquire_with_updates(
+                slot_manager, provider_name, request.model
+            ):
+                if _slot_kind == "queued":
+                    yield f"event: status\ndata: {json.dumps({'status': 'queued', 'phase': 'queued', **_slot_payload})}\n\n"
+                elif _slot_kind == "acquired":
+                    slot_lease = _slot_payload
 
             yield f"event: status\ndata: {json.dumps({'status': 'generating', 'phase': 'thinking' if effective_enable_thinking else 'answering', 'kb_checked': kb_checked, 'web_checked': search_triggered, 'kb_matches': len(rag_matches), 'web_matches': len(web_sources), 'source_mode': source_mode, 'think_level': think_level, 'think_budget': effective_think_budget, 'provider': provider_name, 'model': request.model})}\n\n"
 
@@ -455,7 +484,8 @@ async def chat_completions(
                     round_norm.ttft_ms = normalizer.ttft_ms
                     round_norm.prompt_tokens = max(normalizer.prompt_tokens, estimate_prompt_tokens(current_payload))
 
-                raw_stream = provider.chat_completion_stream(current_payload)
+                current_raw_stream = provider.chat_completion_stream(current_payload)
+                raw_stream = current_raw_stream
                 async for event_type, data_json, metrics in round_norm.normalize_stream(raw_stream):
                     orchestrator.touch()
                     if event_type == "tool_call_delta":
@@ -464,7 +494,8 @@ async def chat_completions(
                         think_capped = True
                         yield f"event: status\ndata: {json.dumps({'status': 'generating', 'phase': 'answering', 'think_capped': True, 'think_tokens': round_norm.thinking_tokens, 'think_budget': effective_think_budget, 'kb_matches': len(rag_matches), 'web_matches': len(web_sources), 'source_mode': source_mode})}\n\n"
                         cont_payload = _build_continuation_payload("".join(round_norm.full_thinking), current_payload)
-                        cont_stream = provider.chat_completion_stream(cont_payload)
+                        current_raw_stream = provider.chat_completion_stream(cont_payload)
+                        cont_stream = current_raw_stream
                         normalizer2 = StreamNormalizer(provider=provider_name, model=request.model, think_budget=0)
                         normalizer2.start_time = round_norm.start_time
                         normalizer2.first_token_time = round_norm.first_token_time
@@ -489,7 +520,8 @@ async def chat_completions(
                         retry_options["num_predict"] = retry_payload.get("max_tokens", 1024)
                         retry_payload["options"] = retry_options
                         yield f"event: {event_type}\ndata: {data_json}\n\n"
-                        retry_stream = provider.chat_completion_stream(retry_payload)
+                        current_raw_stream = provider.chat_completion_stream(retry_payload)
+                        retry_stream = current_raw_stream
                         normalizer2 = StreamNormalizer(provider=provider_name, model=request.model, think_budget=0)
                         normalizer2.prompt_tokens = estimate_prompt_tokens(retry_payload)
                         async for event_type2, data_json2, metrics2 in normalizer2.normalize_stream(retry_stream):
@@ -532,6 +564,10 @@ async def chat_completions(
             normalizer.full_thinking = cum_full_thinking
             normalizer.full_content = cum_full_content
 
+        except (asyncio.CancelledError, GeneratorExit):
+            # Client disconnected / request aborted: propagate cancellation so the
+            # upstream httpx stream closes and the inference slot is released.
+            raise
         except Exception as e:
             from services.inference_router import translate_inference_error
 
@@ -542,6 +578,20 @@ async def chat_completions(
             yield f"event: error\ndata: {json.dumps({'error': friendly_error})}\n\n"
 
         finally:
+            if current_raw_stream is not None and hasattr(current_raw_stream, "aclose"):
+                try:
+                    await current_raw_stream.aclose()
+                except Exception:
+                    pass
+            if slot_lease is not None:
+                await slot_manager.release(slot_lease)
+                slot_lease = None
+                try:
+                    state = model_state_tracker.get_state(provider_name, request.model)
+                    if state == ModelState.READY and slot_manager.get_status(provider_name)["active_count"] == 0:
+                        model_state_tracker.mark_idle(provider_name, request.model)
+                except Exception:
+                    pass
             req_end_time = time.time()
             joule_meter.touch_request_end()
 

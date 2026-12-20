@@ -66,6 +66,13 @@ function AssistantMessage({ message }: { message: Message }) {
         </div>
       )}
 
+      {message.routingNotice && (
+        <div className="text-[11px] font-mono text-[var(--text-secondary)] mb-2 flex items-center gap-1.5">
+          <span className="w-1.5 h-1.5 rounded-full bg-[var(--accent-warm)] shrink-0" />
+          <span>{message.routingNotice}</span>
+        </div>
+      )}
+
       {message.sources && message.sources.length > 0 && <SourcesStrip sources={message.sources} />}
 
       {message.isStreaming && !message.content && !message.thinkingContent && !message.isSearching && !(message.toolCalls?.length) && (
@@ -209,7 +216,7 @@ export function MessageList({
                 <span className="w-1.5 h-1.5 rounded-full bg-[var(--accent-warm)]" />
                 <span>
                   Switched to <strong className="text-[var(--text-primary)]">{msg.provider || "local"}</strong> ·{" "}
-                  <strong className="text-[var(--text-primary)]">{msg.model}</strong> | context preserved
+                  <strong className="text-[var(--text-primary)]">{msg.model}</strong>
                 </span>
               </div>
             </div>

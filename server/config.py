@@ -69,6 +69,7 @@ class Settings(BaseSettings):
     # Orchestrator & VRAM
     AUTO_UNLOAD_MINUTES: int = int(os.getenv("AUTO_UNLOAD_MINUTES", "10"))
     GPU_TOTAL_VRAM_MB: int = int(os.getenv("GPU_TOTAL_VRAM_MB", "4096"))
+    MAX_CONCURRENT_INFERENCE: int = int(os.getenv("MAX_CONCURRENT_INFERENCE", "1"))
 
     # Provider Pre-Flight & Docker Discovery
     PREFLIGHT_HEALTH_TIMEOUT_S: float = float(os.getenv("PREFLIGHT_HEALTH_TIMEOUT_S", "0.2"))

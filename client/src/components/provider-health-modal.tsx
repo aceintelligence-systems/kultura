@@ -1,14 +1,25 @@
 "use client";
 
-import type { ProviderStatus, VramStatus, ComprehensiveHealthStatus } from "@/types/provider";
+import type {
+  ProviderStatus,
+  VramStatus,
+  ComprehensiveHealthStatus,
+  ModelHealthReport,
+} from "@/types/provider";
+import { CheckCircle2, Loader2, MinusCircle, XCircle } from "lucide-react";
 import { PROVIDERS, IconActivity, IconRefresh, IconX, IconEject } from "./provider-icons";
 
 interface ProviderHealthModalProps {
   isOpen: boolean;
   onClose: () => void;
   onRefresh: () => void;
+  onRefreshModel: () => void;
   isCheckingHealth: boolean;
+  isCheckingModelHealth: boolean;
   healthData: ComprehensiveHealthStatus | null;
+  modelHealth: ModelHealthReport | null;
+  selectedProvider: string;
+  selectedModel: string;
   providers: ProviderStatus[];
   vram: VramStatus | null;
   canLoadModels: boolean;
@@ -20,8 +31,13 @@ export function ProviderHealthModal({
   isOpen,
   onClose,
   onRefresh,
+  onRefreshModel,
   isCheckingHealth,
+  isCheckingModelHealth,
   healthData,
+  modelHealth,
+  selectedProvider,
+  selectedModel,
   providers,
   vram,
   canLoadModels,
@@ -32,16 +48,16 @@ export function ProviderHealthModal({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/35 p-4">
-      <div className="relative w-full max-w-lg rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] p-6 text-[var(--text-primary)] flex flex-col gap-5">
+      <div className="relative w-full max-w-xl rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] p-6 text-[var(--text-primary)] flex flex-col gap-4">
         <div className="flex items-center justify-between border-b border-[var(--border-subtle)] pb-3.5">
           <div className="flex items-center gap-3">
             <div className="w-8 h-8 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-subtle)] flex items-center justify-center text-[var(--accent-warm)]">
               <IconActivity className="w-4 h-4" />
             </div>
             <div>
-              <h3 className="editorial-display text-xl">Provider &amp; GPU Health Check</h3>
+              <h3 className="editorial-display text-xl">Model &amp; Provider Health Check</h3>
               <p className="text-[11px] text-[var(--text-muted)]">
-                Real-time connectivity and VRAM utilization status
+                5-point model readiness checklist and live engine status
               </p>
             </div>
           </div>
@@ -98,7 +114,91 @@ export function ProviderHealthModal({
           )}
         </div>
 
-        <div className="flex flex-col gap-2 max-h-72 overflow-y-auto">
+        <div className="p-3.5 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-subtle)] flex flex-col gap-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <div className="min-w-0">
+              <p className="text-xs font-medium text-[var(--text-secondary)]">
+                Model Readiness · 5-Point Checklist
+              </p>
+              <p className="text-[11px] font-mono text-[var(--text-muted)] mt-0.5 truncate">
+                {selectedProvider} · {modelHealth?.model || selectedModel || "No model selected"}
+              </p>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              {modelHealth && (
+                <span
+                  className={`px-2 py-0.5 rounded-full text-[10px] font-mono font-medium border ${
+                    modelHealth.healthy
+                      ? "bg-emerald-500/10 text-emerald-500 border-emerald-500/25"
+                      : "bg-amber-500/10 text-amber-500 border-amber-500/25"
+                  }`}
+                >
+                  {modelHealth.score} passed
+                </span>
+              )}
+              <button
+                type="button"
+                onClick={onRefreshModel}
+                disabled={isCheckingModelHealth}
+                title="Re-run model readiness probe (includes 5-token smoke test)"
+                className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] transition-colors cursor-pointer"
+              >
+                <IconRefresh
+                  className={`w-3.5 h-3.5 ${
+                    isCheckingModelHealth ? "animate-spin text-[var(--accent-warm)]" : ""
+                  }`}
+                />
+              </button>
+            </div>
+          </div>
+
+          {isCheckingModelHealth && !modelHealth ? (
+            <div className="flex items-center gap-2 text-[11px] text-[var(--text-muted)] py-1">
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              <span>Running readiness probe (process, residency, VRAM, template, smoke test)...</span>
+            </div>
+          ) : modelHealth ? (
+            <ul className="flex flex-col gap-1.5">
+              {modelHealth.checks.map((check) => (
+                <li key={check.id} className="flex items-start gap-2 text-[11px]">
+                  {check.skipped ? (
+                    <MinusCircle className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0 mt-0.5" />
+                  ) : check.passed ? (
+                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0 mt-0.5" />
+                  ) : (
+                    <XCircle className="w-3.5 h-3.5 text-red-500 shrink-0 mt-0.5" />
+                  )}
+                  <div className="min-w-0">
+                    <span
+                      className={
+                        check.skipped
+                          ? "text-[var(--text-muted)]"
+                          : check.passed
+                            ? "text-[var(--text-secondary)]"
+                            : "text-[var(--text-primary)] font-medium"
+                      }
+                    >
+                      {check.label}
+                    </span>
+                    <p className="text-[10px] font-mono text-[var(--text-muted)] break-words">
+                      {check.detail}
+                    </p>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="text-[11px] text-[var(--text-muted)]">
+              No model health report available. Select a model or refresh.
+            </p>
+          )}
+        </div>
+
+        <div className="flex flex-col gap-2 max-h-56 overflow-y-auto">
+          <p className="text-[10px] text-[var(--text-muted)] leading-snug">
+            Kultura runs one inference engine at a time to fit GPU VRAM; idle providers below stay
+            on-demand and are not failures.
+          </p>
           {PROVIDERS.map((opt) => {
             const liveStatus = (healthData?.providers || providers).find((p) => p.name === opt.id);
             const isRunning = liveStatus?.status === "running";

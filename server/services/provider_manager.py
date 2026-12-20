@@ -15,6 +15,7 @@ from typing import Any, AsyncGenerator, Dict, List, Optional
 from core.config import settings
 from core.registry import PROVIDER_REGISTRY
 from services.docker_manager import docker_manager
+from services.model_state import model_state_tracker
 from services.providers import get_provider
 from services.vram_manager import vram_manager
 
@@ -220,6 +221,7 @@ class ProviderLifecycleManager:
             except Exception as e:
                 logger.warning(f"Peer bridge stop notice ({pid}): {e}")
         vram_manager.mark_unloaded(pid)
+        model_state_tracker.evict_provider(pid, f"Provider '{pid}' taken offline")
         self._started_at.pop(pid, None)
         if self._active_provider == pid:
             self._active_provider = None
@@ -403,6 +405,7 @@ class ProviderLifecycleManager:
                     logger.warning(f"Container stop error on {pid}: {e}")
 
             vram_manager.mark_unloaded(pid)
+            model_state_tracker.evict_provider(pid, f"Provider '{pid}' stopped")
             self._started_at.pop(pid, None)
             if self._active_provider == pid:
                 self._active_provider = None

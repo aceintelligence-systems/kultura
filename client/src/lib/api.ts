@@ -4,6 +4,7 @@ import type {
   VramStatus,
   LoadLifecycleProgress,
   ComprehensiveHealthStatus,
+  ModelHealthReport,
 } from "@/types/provider";
 import type { ChatSession, Message, FileAttachment, WebSource } from "@/types/chat";
 import type { HubModelSearchItem, HubModelDetails, DownloadRequestPayload, DownloadStatusItem } from "@/types/hub";
@@ -170,6 +171,27 @@ export async function fetchProvidersHealth(): Promise<ComprehensiveHealthStatus 
     return await apiFetch<ComprehensiveHealthStatus>("/api/providers/health");
   } catch (e) {
     console.warn("Health check failed:", e);
+    return null;
+  }
+}
+
+export async function fetchModelHealth(
+  provider: string,
+  model?: string,
+  options?: { runSmoke?: boolean; signal?: AbortSignal }
+): Promise<ModelHealthReport | null> {
+  try {
+    const params = new URLSearchParams();
+    if (model) params.set("model", model);
+    if (options?.runSmoke === false) params.set("run_smoke", "false");
+    const qs = params.toString();
+    return await apiFetch<ModelHealthReport>(
+      `/api/providers/${encodeURIComponent(provider)}/model-health${qs ? `?${qs}` : ""}`,
+      { signal: options?.signal }
+    );
+  } catch (e) {
+    if (e instanceof Error && e.name === "AbortError") return null;
+    console.warn("Model health check failed:", e);
     return null;
   }
 }

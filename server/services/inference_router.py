@@ -49,6 +49,21 @@ def translate_inference_error(
     provider_obj: Optional[Any] = None,
 ) -> str:
     """Convert raw transport/DNS/socket exceptions into user-friendly actionable messages."""
+    from services.oom_fallback import format_oom_message, is_oom_error
+
+    err_str = str(exc)
+    if is_oom_error(exc) or is_oom_error(err_str):
+        model_name = ""
+        try:
+            from services.orchestrator import orchestrator
+            model_name = getattr(orchestrator, "active_model", "") or ""
+        except Exception:
+            pass
+        return format_oom_message(
+            _display_name(provider_name, provider_obj),
+            model_name or "model",
+        )
+
     if isinstance(
         exc,
         (
@@ -66,7 +81,6 @@ def translate_inference_error(
     if isinstance(cause, (socket.gaierror, httpx.ConnectError, httpx.ConnectTimeout, OSError)):
         return format_provider_offline_message(provider_name, provider_obj)
 
-    err_str = str(exc)
     lowered = err_str.lower()
     if any(
         needle in lowered

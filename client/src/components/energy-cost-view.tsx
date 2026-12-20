@@ -83,7 +83,7 @@ export function EnergyCostView({ onClose }: { onClose: () => void }) {
             <p className="editorial-eyebrow mb-1">Telemetry &amp; Accounting</p>
             <h1 className="editorial-display text-2xl sm:text-3xl">Energy &amp; GPU Cost Ledger</h1>
             <p className="text-xs text-[var(--text-muted)] mt-0.5">
-              High-frequency NVML (~10 Hz) power sampling, trapezoidal integration &amp; electricity accounting
+              High-frequency NVML (~10 Hz) power sampling, trapezoidal integration &amp; local electricity accounting (no API fees)
             </p>
           </div>
         </div>

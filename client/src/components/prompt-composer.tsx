@@ -74,11 +74,10 @@ export function PromptComposer({
   const supportsVision = modelCaps
     ? modelCaps.supports_vision
     : activeModelInfo?.supports_vision !== false;
-  const isBaseModel =
-    (modelCaps?.tier === "base_completion" ||
-      modelCaps?.supports_chat === false ||
-      activeModelInfo?.is_base_model === true) &&
-    !dismissedWarnings[`base:${warningKey}`];
+  const isBaseModel = modelCaps
+    ? (modelCaps.tier === "base_completion" || modelCaps.supports_chat === false) &&
+      !dismissedWarnings[`base:${warningKey}`]
+    : Boolean(activeModelInfo?.is_base_model) && !dismissedWarnings[`base:${warningKey}`];
   const hasNoChatTemplate =
     activeModelInfo?.has_chat_template === false && !dismissedWarnings[`tmpl:${warningKey}`];
 
@@ -292,7 +291,7 @@ export function PromptComposer({
           <div className="flex items-center gap-2 min-w-0">
             <AlertCircle size={14} className="text-[#C85A32] shrink-0" />
             <span className="truncate font-medium">Base completion model ({selectedModel})</span>
-            <span className="text-[#6B6B6B]">· select an -instruct model for reliable chat, thinking, and RAG citations</span>
+            <span className="text-[#6B6B6B]">· select an -instruct model (or auto-routing will pick one) for reliable chat, thinking, and RAG citations</span>
           </div>
           <button
             type="button"

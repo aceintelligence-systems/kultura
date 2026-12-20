@@ -11,6 +11,19 @@ from services.providers.base import BaseProvider
 logger = logging.getLogger("kultura.provider.ollama")
 
 
+def _ollama_name_matches(candidate: str, target: str) -> bool:
+    """Compare Ollama model tags while treating a missing ':latest' tag as equivalent."""
+    def _normalize(value: str) -> str:
+        low = (value or "").strip().lower()
+        if low.startswith("library/"):
+            low = low.split("/", 1)[1]
+        if low and ":" not in low:
+            low = f"{low}:latest"
+        return low
+
+    return _normalize(candidate) == _normalize(target)
+
+
 class OllamaProvider(BaseProvider):
     @property
     def name(self) -> str:
@@ -53,6 +66,72 @@ class OllamaProvider(BaseProvider):
 
     async def check_health(self) -> bool:
         return (await self._find_healthy_url()) is not None
+
+    async def inspect_model(self, model: str) -> Dict[str, Any]:
+        """Verify a model exists (POST /api/show) and is resident in VRAM (GET /api/ps)."""
+        result: Dict[str, Any] = {
+            "available": False,
+            "exists": False,
+            "resident": False,
+            "has_chat_template": None,
+            "detail": "Ollama model inspection unavailable",
+        }
+        if not model:
+            result["detail"] = "No model selected"
+            return result
+
+        base_url = await self._resolve_url()
+        try:
+            async with httpx.AsyncClient(timeout=2.5) as client:
+                show_resp = await client.post(f"{base_url}/api/show", json={"name": model})
+                if show_resp.status_code in (400, 404, 422):
+                    show_resp = await client.post(f"{base_url}/api/show", json={"model": model})
+                if show_resp.status_code == 200:
+                    result["available"] = True
+                    show_data = show_resp.json() or {}
+                    template = show_data.get("template") or show_data.get("system_template")
+                    if isinstance(template, str):
+                        result["has_chat_template"] = bool(template.strip())
+                    elif isinstance(show_data.get("capabilities"), list):
+                        caps = {str(c).lower() for c in show_data["capabilities"]}
+                        if caps:
+                            result["has_chat_template"] = bool(caps & {"chat", "completion"})
+                    result["exists"] = True
+                else:
+                    result["available"] = show_resp.status_code not in (400, 404, 422)
+                    result["detail"] = f"/api/show returned HTTP {show_resp.status_code}"
+                    return result
+
+                if not result["exists"]:
+                    return result
+
+                ps_resp = await client.get(f"{base_url}/api/ps")
+                if ps_resp.status_code != 200:
+                    result["detail"] = f"/api/show OK; /api/ps returned HTTP {ps_resp.status_code}"
+                    return result
+
+                loaded = ps_resp.json().get("models", []) or []
+                for pm in loaded:
+                    names = [pm.get("name"), pm.get("model")]
+                    if any(
+                        isinstance(n, str) and _ollama_name_matches(n, model)
+                        for n in names
+                    ):
+                        result["resident"] = True
+                        size_vram = pm.get("size_vram") or pm.get("size") or 0
+                        if isinstance(size_vram, (int, float)) and size_vram > 0:
+                            result["vram_mb"] = round(size_vram / (1024 * 1024), 1)
+                        break
+                if result["resident"]:
+                    vram_note = (
+                        f" ({result['vram_mb']:.0f} MB VRAM)" if result.get("vram_mb") else ""
+                    )
+                    result["detail"] = f"/api/show OK; resident in /api/ps{vram_note}"
+                else:
+                    result["detail"] = "/api/show OK but model is not resident in /api/ps"
+        except Exception as exc:
+            result["detail"] = f"Ollama inspection failed: {str(exc)[:140]}"
+        return result
 
     async def list_models(self) -> List[ModelInfo]:
         from services.context_meta import fetch_ollama_model_meta

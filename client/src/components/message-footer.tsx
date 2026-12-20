@@ -7,6 +7,8 @@ import { synthesizeSpeechApi } from "@/lib/api";
 
 export { SourcesStrip, SearchingWebIndicator, GeneratingIndicator } from "./message-indicators";
 
+const LOCAL_PROVIDERS = new Set(["ollama", "llamacpp", "koboldcpp", "lmstudio", "jan"]);
+
 export function StatsBar({ message }: { message: Message }) {
   const [copied, setCopied] = useState(false);
   const [speaking, setSpeaking] = useState(false);
@@ -98,6 +100,8 @@ export function StatsBar({ message }: { message: Message }) {
   const energyJoules = message.energyJ ?? 0;
   const costUsd = message.cost ?? 0;
   const isMeasured = message.energyMethod === "measured";
+  const isLocalProvider = LOCAL_PROVIDERS.has((message.provider || "ollama").toLowerCase());
+  const showEnergyPill = !message.isStreaming && (energyJoules > 0 || costUsd > 0);
 
   return (
     <div className="relative mt-3">
@@ -120,7 +124,7 @@ export function StatsBar({ message }: { message: Message }) {
               </code>
             </div>
             <div>
-              <p className="text-[10px] text-[var(--text-muted)] uppercase tracking-wider font-mono">Cost Equation</p>
+              <p className="text-[10px] text-[var(--text-muted)] uppercase tracking-wider font-mono">Electricity Estimate (Local GPU — not an API fee)</p>
               <code className="block bg-[var(--bg-canvas)] border border-[var(--border-subtle)] px-2 py-1 rounded text-[var(--text-primary)] font-mono text-[10px] mt-0.5">
                 Cost = (E / 3,600,000) × Tariff + Amortization
               </code>
@@ -151,14 +155,31 @@ export function StatsBar({ message }: { message: Message }) {
             </span>
           )}
 
-          {!message.isStreaming && (energyJoules > 0 || costUsd > 0) && (
+          {showEnergyPill && (
             <div className="flex items-center gap-1.5 px-2 py-0.5 rounded bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--text-secondary)]">
               <Zap className="w-3 h-3 text-[var(--accent-warm)]" />
-              <span className="font-medium text-[var(--text-primary)]">{energyJoules.toFixed(1)} J</span>
-              <span>·</span>
-              <span className="text-emerald-500">
-                ${costUsd < 0.0001 ? costUsd.toFixed(6) : costUsd.toFixed(4)}
-              </span>
+              {energyJoules > 0 && (
+                <span className="font-medium text-[var(--text-primary)]">{energyJoules.toFixed(1)} J</span>
+              )}
+              {isLocalProvider ? (
+                <span
+                  className="text-[var(--text-secondary)]"
+                  title={
+                    costUsd > 0
+                      ? `Local inference — no API fee. Estimated electricity: $${costUsd < 0.0001 ? costUsd.toFixed(6) : costUsd.toFixed(4)}`
+                      : "Local inference — no API fee"
+                  }
+                >
+                  Local · no API cost
+                </span>
+              ) : (
+                <>
+                  {energyJoules > 0 && <span>·</span>}
+                  <span className="text-emerald-500">
+                    ${costUsd < 0.0001 ? costUsd.toFixed(6) : costUsd.toFixed(4)}
+                  </span>
+                </>
+              )}
               <span>·</span>
               <button
                 onClick={() => setShowEnergyInfo((prev) => !prev)}
