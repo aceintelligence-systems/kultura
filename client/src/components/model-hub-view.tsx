@@ -1,13 +1,16 @@
 "use client";
 
+import { useState } from "react";
 import { X, Layers } from "lucide-react";
 import { useAuthorization } from "@/context/authorization-context";
 import { HuggingFace } from "@/components/model-brand-icon";
 import { useModelHub } from "@/hooks/use-model-hub";
+import { useHardware } from "@/hooks/use-hardware";
 import { HubToolbar } from "./hub-toolbar";
 import { HubDownloadsBanner } from "./hub-downloads-banner";
 import { HubModelSkeleton, HubModelGridCard, HubModelListRow } from "./hub-model-card";
 import { HubFilesDrawer } from "./hub-files-drawer";
+import { ResourceDrawer } from "./resource-drawer";
 
 interface ModelHubViewProps {
   initialProvider?: string;
@@ -22,7 +25,49 @@ export function ModelHubView({
 }: ModelHubViewProps) {
   const { can } = useAuthorization();
   const canDownload = can("models:download");
-  const hub = useModelHub(initialProvider, canDownload, onModelDownloaded);
+  const { hardware, loading: hwLoading, total_vram_gb } = useHardware();
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [needQuery, setNeedQuery] = useState("");
+  const [semanticResults, setSemanticResults] = useState<any[] | null>(null);
+  const [semanticLoading, setSemanticLoading] = useState(false);
+  const hub = useModelHub(
+    initialProvider,
+    canDownload,
+    onModelDownloaded,
+    total_vram_gb,
+    hardware?.ram?.free_gb
+  );
+
+  const handleNeedSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!needQuery.trim()) {
+      setSemanticResults(null);
+      return;
+    }
+    setSemanticLoading(true);
+    try {
+      const res = await fetch("/api/hub/semantic-search", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ query: needQuery, models: hub.models }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        setSemanticResults(data.results || []);
+        if (data.detected_category) {
+          hub.setSelectedCategory(data.detected_category);
+        }
+        hub.selectFilter("fits_vram");
+      }
+    } catch {
+      // fallback: keep existing grid
+    } finally {
+      setSemanticLoading(false);
+    }
+  };
+
+  const displayedModels = semanticResults ?? hub.filteredModels;
+  const hiddenCount = Math.max(0, hub.models.length - displayedModels.length);
 
   return (
     <div className="flex flex-col flex-1 h-full min-h-0 bg-[var(--bg-canvas)] text-[var(--text-primary)] overflow-hidden">
@@ -56,27 +101,95 @@ export function ModelHubView({
         onChangeQuery={hub.setQuery}
         filteredCount={hub.filteredModels.length}
         activeFilter={hub.activeFilter}
-        onSelectFilter={hub.selectFilter}
+        onSelectFilter={(id) => {
+          if (id === "fits_vram") {
+            setDrawerOpen(true);
+          }
+          hub.selectFilter(id);
+        }}
         sort={hub.sort}
         onChangeSort={hub.setSort}
         viewMode={hub.viewMode}
         onChangeViewMode={hub.handleViewModeChange}
         selectedCategory={hub.selectedCategory}
         onSelectCategory={hub.setSelectedCategory}
+        totalVramGb={total_vram_gb}
+        hwLoading={hwLoading}
       />
 
-      <div className="flex-1 overflow-y-auto p-6 min-h-0">
+      <div className="flex-1 overflow-y-auto p-6 min-h-0 space-y-4">
+        <form onSubmit={handleNeedSubmit} className="flex items-center gap-2">
+          <input
+            type="text"
+            value={needQuery}
+            onChange={(e) => {
+              setNeedQuery(e.target.value);
+              if (!e.target.value.trim()) setSemanticResults(null);
+            }}
+            placeholder="e.g. small Hindi summarization model that runs on 4GB VRAM, or: text-to-speech under 1GB"
+            aria-label="Describe what you need"
+            className="flex-1 px-3.5 py-2 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--accent-warm)]"
+          />
+          <button
+            type="submit"
+            disabled={semanticLoading}
+            className="px-4 py-2 rounded-xl bg-[var(--accent-primary)] text-[var(--accent-primary-fg)] text-xs font-medium hover:opacity-90 disabled:opacity-60 cursor-pointer shrink-0"
+          >
+            {semanticLoading ? "Searching…" : "Find Models"}
+          </button>
+          {semanticResults !== null && (
+            <button
+              type="button"
+              onClick={() => {
+                setNeedQuery("");
+                setSemanticResults(null);
+              }}
+              className="px-3 py-2 rounded-xl border border-[var(--border-subtle)] text-xs text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+            >
+              Reset
+            </button>
+          )}
+        </form>
+
+        {hiddenCount > 0 && (
+          <div className="flex items-center justify-between text-xs text-[var(--text-muted)] px-1">
+            <span>
+              {displayedModels.length} shown · {hiddenCount} models hidden —{" "}
+              <button
+                type="button"
+                onClick={() => {
+                  setSemanticResults(null);
+                  hub.selectFilter("all");
+                }}
+                className="underline text-[var(--accent-warm)] hover:opacity-80 cursor-pointer"
+              >
+                show all
+              </button>
+            </span>
+          </div>
+        )}
+
         {hub.isLoading ? (
           <HubModelSkeleton viewMode={hub.viewMode} />
-        ) : hub.filteredModels.length === 0 ? (
+        ) : displayedModels.length === 0 ? (
           <div className="h-64 flex flex-col items-center justify-center gap-2 text-[var(--text-muted)]">
             <Layers className="w-8 h-8 opacity-40" />
-            <p className="text-sm font-medium text-[var(--text-secondary)]">No models matched your filter</p>
-            <p className="text-xs">Try &quot;All Models&quot; or search &quot;Qwen&quot;, &quot;FLUX&quot;, &quot;Whisper&quot;, or &quot;Wan2.1&quot;.</p>
+            <p className="text-sm font-medium text-[var(--text-secondary)]">No matches — try broader terms</p>
+            <button
+              type="button"
+              onClick={() => {
+                setNeedQuery("");
+                setSemanticResults(null);
+                hub.selectFilter("all");
+              }}
+              className="text-xs underline text-[var(--accent-warm)] cursor-pointer"
+            >
+              show all models
+            </button>
           </div>
         ) : hub.viewMode === "grid" ? (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-            {hub.filteredModels.map((m) => (
+            {displayedModels.map((m) => (
               <HubModelGridCard key={m.id} model={m} onSelect={hub.setSelectedRepoId} />
             ))}
           </div>
@@ -112,6 +225,13 @@ export function ModelHubView({
         downloads={hub.downloads}
         canDownload={canDownload}
         onDownload={hub.handleDownload}
+      />
+
+      <ResourceDrawer
+        open={drawerOpen}
+        hardware={hardware}
+        onClose={() => setDrawerOpen(false)}
+        onApplyVramFilter={() => hub.selectFilter("fits_vram")}
       />
     </div>
   );

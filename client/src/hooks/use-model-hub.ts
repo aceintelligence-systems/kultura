@@ -16,10 +16,36 @@ import {
   subscribeToDownloadsStream,
 } from "@/lib/api";
 
+export type VramFitTier = "FITS" | "OFFLOAD" | "NO";
+
+export function classifyModelTier(
+  m: HubModelSearchItem,
+  vramTotalGb: number,
+  ramFreeGb: number
+): VramFitTier {
+  const est =
+    m.estimated_vram_gb ??
+    (m.param_size_b !== undefined && m.param_size_b !== null ? m.param_size_b * 0.75 : null);
+  const budget = Math.max(vramTotalGb, ramFreeGb * 0.6);
+
+  if (est === null) {
+    return m.vram_tier === "fits" ? "FITS" : "OFFLOAD";
+  }
+  if (vramTotalGb > 0) {
+    if (est <= vramTotalGb) return "FITS";
+    if (est <= Math.max(vramTotalGb * 2, budget)) return "OFFLOAD";
+    return "NO";
+  }
+  if (est <= budget) return "OFFLOAD";
+  return "NO";
+}
+
 export function useModelHub(
   initialProvider: string,
   canDownload: boolean,
-  onModelDownloaded?: () => void
+  onModelDownloaded?: () => void,
+  vramLimitGb?: number | null,
+  ramFreeGb?: number | null
 ) {
   const [query, setQuery] = useState("");
   const [debouncedQuery, setDebouncedQuery] = useState("");
@@ -112,12 +138,8 @@ export function useModelHub(
       const lowerName = m.name.toLowerCase();
       const tags = (m.tags || []).map((t) => t.toLowerCase());
       if (activeFilter === "fits_vram") {
-        if (m.vram_tier) return m.vram_tier === "fits";
-        if (m.estimated_vram_gb !== undefined && m.estimated_vram_gb !== null) {
-          return m.estimated_vram_gb <= 4.0;
-        }
-        if (m.param_size_b !== undefined && m.param_size_b !== null) return m.param_size_b <= 4.0;
-        return false;
+        const tier = classifyModelTier(m, vramLimitGb ?? 0, ramFreeGb ?? 8);
+        return tier === "FITS" || tier === "OFFLOAD";
       }
       if (activeFilter === "small") {
         if (m.param_size_b !== undefined && m.param_size_b !== null) return m.param_size_b <= 4.0;

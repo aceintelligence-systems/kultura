@@ -191,8 +191,12 @@ class WebSearchService:
             return []
 
         cleaned = clean_query(query)
-        if not cleaned:
+        if not cleaned or not cleaned.strip():
             return []
+        if len(cleaned) >= 512:
+            logger.warning("SEARCH OUTGOING rejected oversized query len=%d", len(cleaned))
+            return []
+        logger.info("SEARCH OUTGOING query=%r len=%d", cleaned, len(cleaned))
 
         try:
             return await asyncio.wait_for(self._search_internal(cleaned, limit), timeout=6.0)
@@ -295,9 +299,16 @@ class WebSearchService:
         raw_items: List[Dict[str, Any]],
         limit: int,
         is_english: bool,
+        query: str = "",
     ) -> List[Dict[str, Any]]:
         if limit <= 0:
             return []
+
+        query_tokens = {
+            t
+            for t in re.findall(r"[a-z0-9]{3,}", query.lower())
+            if t not in {"what", "the", "and", "for", "are", "how", "can", "you", "with", "from", "this", "that", "current", "today", "latest"}
+        }
 
         clean_sources: List[Dict[str, Any]] = []
         seen_urls = set()
@@ -330,6 +341,12 @@ class WebSearchService:
                 if CJK_REGEX.search(clean_title) or CJK_REGEX.search(clean_snippet):
                     continue
 
+            # 3. Relevance gate: drop off-topic results before they reach the model or UI
+            if query_tokens:
+                haystack = f"{clean_title} {clean_snippet} {url}".lower()
+                if not any(tok in haystack for tok in query_tokens):
+                    continue
+
             seen_urls.add(url)
             clean_sources.append(
                 {
@@ -359,7 +376,7 @@ class WebSearchService:
             with DDGS() as ddgs:
                 kwargs = {
                     "region": "us-en",
-                    "safesearch": "moderate",
+                    "safesearch": "on",
                     "max_results": 15,
                 }
                 if timelimit:
@@ -374,7 +391,7 @@ class WebSearchService:
             try:
                 raw = await loop.run_in_executor(None, _run_search, b)
                 if raw:
-                    filtered = self._filter_results(raw, limit, is_english)
+                    filtered = self._filter_results(raw, limit, is_english, query=query)
                     if filtered:
                         return filtered
             except Exception as e:
