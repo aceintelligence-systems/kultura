@@ -11,7 +11,7 @@ import subprocess
 import urllib.request
 import sys
 
-LOGO_URL = "https://raw.githubusercontent.com/aceintelligence-systems/kultura/main/client/public/Kultura.png"
+LOGO_URL = "https://raw.githubusercontent.com/aceintelligence-systems/kultura/main/website/docs-site/docs/assets/Kultura.png"
 ARCH_URL = "https://raw.githubusercontent.com/aceintelligence-systems/kultura/main/docs/assets/architecture.png"
 REPO_URL = "https://github.com/aceintelligence-systems/kultura"
 
