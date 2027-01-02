@@ -128,3 +128,48 @@ jobs:
         run: |
           cd client
           npm run build
+
+  docker-compose-smoke:
+    name: Docker Compose E2E Smoke Test (Mock Provider)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Prepare CI environment and validate Compose config
+        env:
+          CI_ADMIN_PASS: ci-test-admin-pass-2027
+        run: |
+          set -euo pipefail
+          cp .env.example .env
+          JWT_SECRET=$(openssl rand -hex 32)
+          {
+            echo "ENABLE_MOCK_PROVIDER=true"
+            echo "ADMIN_PASS=${CI_ADMIN_PASS}"
+            echo "JWT_SECRET_KEY=${JWT_SECRET}"
+          } >> .env
+          mkdir -p models
+          docker compose -f docker-compose.yml -f docker-compose.ci.yml config -q
+
+      - name: Build and start core services (no GPU)
+        run: |
+          docker compose -f docker-compose.yml -f docker-compose.ci.yml up -d --build db gateway frontend docker-socket-proxy
+
+      - name: Wait for readiness and run API smoke tests
+        env:
+          CI_ADMIN_ID: admin@example.com
+          CI_ADMIN_PASS: ci-test-admin-pass-2027
+        run: |
+          python3 scripts/ci_smoke_test.py
+
+      - name: Collect container diagnostics on failure
+        if: failure()
+        run: |
+          docker compose -f docker-compose.yml -f docker-compose.ci.yml ps -a || true
+          docker compose -f docker-compose.yml -f docker-compose.ci.yml logs --no-color --tail=200 db gateway frontend docker-socket-proxy || true
+
+      - name: Clean up Docker Compose stack
+        if: always()
+        run: |
+          docker compose -f docker-compose.yml -f docker-compose.ci.yml down -v --remove-orphans

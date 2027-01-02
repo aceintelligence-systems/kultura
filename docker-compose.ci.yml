@@ -1,0 +1,15 @@
+# CI override for GPU-less runners (e.g. GitHub Actions ubuntu-latest).
+# Strips NVIDIA device/library mounts and removes the Ollama engine dependency
+# so `db`, `gateway`, `frontend`, and `docker-socket-proxy` can boot with
+# ENABLE_MOCK_PROVIDER=true.
+
+services:
+  gateway:
+    devices: !reset []
+    volumes: !override
+      - ./models:/models
+    depends_on: !override
+      db:
+        condition: service_healthy
+      docker-socket-proxy:
+        condition: service_started
